@@ -7,6 +7,10 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 - Expandable folder tree with size, % of parent, size on disk, file and folder counts, newest modification.
 - Browse for the folder to scan in a lazily loaded folder tree.
 - Live view while scanning: folder totals and treemap grow as the scan runs.
+- Strata view: folders as hills (width = size), file age as layers, from recently used at the
+  surface to untouched for years deep down. Hover to drill a core sample, click to dig in, and
+  slide "erode data not used in…" to see how much old data there is. Age is the later of
+  access and change time, so it is only as fresh as the mount's `atime` setting allows.
 - Squarified treemap (click to drill down, Backspace to go up), file-type breakdown, largest files.
 - A single self-contained binary: the UI is compiled in.
 
@@ -67,6 +71,7 @@ The host's `/` is mounted read-only at `/host`; only `/host` may be scanned.
 | POST | `/api/rescan` | Rescan now, keeping current results until it finishes |
 | GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0` | Subtree, children sorted by size |
 | GET | `/api/top?path=&limit=100` | Largest files |
+| GET | `/api/strata?path=&limit=40&sub=12` | Subfolders with bytes and files per age band (last used), for the Strata view |
 | GET | `/api/extensions?path=&limit=100` | Size per file extension |
 
 `path` is relative to the scanned root, `/`-separated.

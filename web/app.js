@@ -16,6 +16,7 @@ function fmtSize(b) {
   return `${b.toFixed(b < 10 ? 2 : b < 100 ? 1 : 0)} ${UNITS[i]}`;
 }
 const fmtNum = (n) => n.toLocaleString();
+const fmtFiles = (n) => `${fmtNum(n)} ${n === 1 ? 'file' : 'files'}`;
 const fmtDate = (s) => (s ? new Date(s * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
 /** A short time: "14:05" today, "Tue 03:00" within a week, else a date. */
 function fmtWhen(secs) {
@@ -140,6 +141,58 @@ function saveView(patch) {
 }
 /** The remembered folder (relative path) if it belongs to results for `root`. */
 const rememberedFolder = (root) => { const v = loadView(); return v.root === root ? v.rel || '' : ''; };
+
+// ---------- pane splitter ----------
+const splitter = $('#splitter');
+const mainEl = $('main');
+const SPLIT_DEFAULT = 55.5; // percent of the width for the tree pane
+const SPLIT_MIN_PX = 260; // keep both panes usable
+
+function setSplit(percent, save = true) {
+  const w = mainEl.clientWidth;
+  if (w > 0) {
+    const minPct = (SPLIT_MIN_PX / w) * 100;
+    percent = Math.min(100 - minPct, Math.max(minPct, percent));
+  }
+  mainEl.style.setProperty('--split', `${percent}%`);
+  splitter.setAttribute('aria-valuenow', String(Math.round(percent)));
+  if (save) saveView({ split: percent });
+}
+
+splitter.setAttribute('aria-valuemin', '0');
+splitter.setAttribute('aria-valuemax', '100');
+splitter.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  splitter.setPointerCapture(e.pointerId);
+  splitter.classList.add('dragging');
+  document.body.classList.add('resizing');
+  const rect = mainEl.getBoundingClientRect();
+  const move = (ev) => setSplit(((ev.clientX - rect.left) / rect.width) * 100, false);
+  const end = (ev) => {
+    splitter.removeEventListener('pointermove', move);
+    splitter.removeEventListener('pointerup', end);
+    splitter.removeEventListener('pointercancel', end);
+    splitter.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    setSplit(((ev.clientX - rect.left) / rect.width) * 100);
+  };
+  splitter.addEventListener('pointermove', move);
+  splitter.addEventListener('pointerup', end);
+  splitter.addEventListener('pointercancel', end);
+});
+splitter.addEventListener('dblclick', () => setSplit(SPLIT_DEFAULT));
+splitter.addEventListener('keydown', (e) => {
+  const cur = Number(splitter.getAttribute('aria-valuenow')) || SPLIT_DEFAULT;
+  const step = e.shiftKey ? 10 : 2;
+  if (e.key === 'ArrowLeft') setSplit(cur - step);
+  else if (e.key === 'ArrowRight') setSplit(cur + step);
+  else if (e.key === 'Home') setSplit(0);
+  else if (e.key === 'End') setSplit(100);
+  else return;
+  e.preventDefault();
+});
+setSplit(Number(loadView().split) || SPLIT_DEFAULT, false);
 
 // ---------- connection banner ----------
 const banner = $('#offline');
@@ -279,6 +332,7 @@ function clearResults(message) {
   $('#ext-table').textContent = '';
   $('#top-table').textContent = '';
   tmData = null;
+  showStrata(null, '', message);
   drawTreemap();
   loadedId = null;
   selected = '';
@@ -432,6 +486,7 @@ function renderLive() {
   renderCrumbs(focus, liveFocus, (rel) => { liveFocus = rel; renderLive(); });
   tmData = { data: { ...focus, name: liveFocus ? focus.name : rootName }, rel: liveFocus, live: true };
   if (activeTab === 'treemap') drawTreemap();
+  showStrata(null, '', 'Available when the scan finishes.');
   for (const id of ['#ext-table', '#top-table']) {
     const t = $(id);
     if (!t.dataset.waiting) {
@@ -666,7 +721,7 @@ for (const btn of document.querySelectorAll('.tabs button')) {
     activeTab = btn.dataset.tab;
     saveView({ tab: activeTab });
     for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b === btn));
-    for (const t of ['treemap', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
+    for (const t of ['treemap', 'strata', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
     if (liveData) renderLive();
     else if (loadedId != null) renderDetail();
   });
@@ -684,7 +739,12 @@ async function renderDetail() {
   const token = ++detailToken;
   const rel = selected;
   try {
-    if (activeTab === 'treemap') {
+    if (activeTab === 'strata') {
+      const data = await api(`/api/strata?path=${encodeURIComponent(rel)}&limit=40&sub=12`);
+      if (token !== detailToken) return;
+      renderCrumbs(data);
+      showStrata(data, rel);
+    } else if (activeTab === 'treemap') {
       const data = await api(nodeUrl(rel, '&depth=3&limit=300&min_frac=0.0005'));
       if (token !== detailToken) return;
       renderCrumbs(data);
@@ -933,6 +993,327 @@ canvas.addEventListener('click', (e) => {
 });
 
 new ResizeObserver(() => requestAnimationFrame(drawTreemap)).observe(canvas.parentElement);
+
+// ---------- strata ----------
+// Folders as hills (width = size), file age as layers: recently used at the surface, data
+// untouched for years in the deep, dark layers. An ordinal one-hue ramp, validated for both modes.
+const LAYER_NAMES = ['< 1 month', '1–3 months', '3–6 months', '6–12 months', '1–2 years', '2–3 years', '3–5 years', '5+ years'];
+const ERODE_NAMES = ['off', '1 month', '3 months', '6 months', '1 year', '2 years', '3 years', '5 years'];
+const RAMP_LIGHT = ['#e0a640', '#cf8f2c', '#bb7a22', '#a5661c', '#8d5417', '#744413', '#5c3610', '#46290c'];
+const RAMP_DARK = ['#fde9c6', '#f6d293', '#ebba69', '#dca048', '#c98830', '#b07225', '#97601f', '#7e501a'];
+const NL = LAYER_NAMES.length;
+const stCanvas = $('#strata');
+const stMsg = $('#strata-msg');
+const core = $('#core');
+const erodeInput = $('#erode');
+let stData = null; // { data, rel }
+let stCols = []; // laid-out columns, for hit testing
+let stMouse = null;
+let erodeK = Math.min(NL - 1, Math.max(0, Number(loadView().erode) || 0)); // layers >= erodeK are eroded (0 = off)
+erodeInput.value = erodeK;
+
+const ramp = () => (isDark() ? RAMP_DARK : RAMP_LIGHT);
+const sum = (a) => a.reduce((t, x) => t + x, 0);
+const keptBytes = (layers) => (erodeK ? sum(layers.bytes.slice(0, erodeK)) : sum(layers.bytes));
+/** Largest in the middle, smaller ones alternating outwards: reads as a ridge. */
+function centerOut(arr) {
+  const out = [];
+  arr.forEach((x, i) => (i % 2 ? out.unshift(x) : out.push(x)));
+  return out;
+}
+
+function showStrata(data, rel, message) {
+  stData = data ? { data, rel } : null;
+  stMsg.hidden = !!data || !message;
+  stMsg.textContent = message || '';
+  core.hidden = true;
+  renderStrataLegend();
+  drawStrata();
+}
+
+function renderErodeOut() {
+  $('#erode-label').textContent = ERODE_NAMES[erodeK];
+  const out = $('#erode-out');
+  out.textContent = '';
+  if (!stData) return;
+  const L = stData.data.layers;
+  const total = sum(L.bytes);
+  if (!erodeK) {
+    out.append('Slide to see how much is old data');
+    return;
+  }
+  const gone = sum(L.bytes.slice(erodeK));
+  const files = sum(L.files.slice(erodeK));
+  out.append(el('b', null, fmtSize(gone)), ` (${pct(gone, total).toFixed(1)}%) in ${fmtFiles(files)} not used in ${ERODE_NAMES[erodeK]}`);
+}
+
+function renderStrataLegend() {
+  const t = $('#strata-legend');
+  t.textContent = '';
+  renderErodeOut();
+  if (!stData) return;
+  const L = stData.data.layers;
+  const total = sum(L.bytes);
+  t.append(el('caption', null, 'Last used (access or change time) — layer sizes for this folder'));
+  const rows = [el('tr'), el('tr'), el('tr')];
+  const colors = ramp();
+  for (let i = 0; i < NL; i++) {
+    const gone = erodeK && i >= erodeK;
+    const name = el('td');
+    const sw = el('span', 'swatch');
+    sw.style.background = colors[i];
+    name.append(sw, ` ${LAYER_NAMES[i]}`);
+    rows[0].append(name);
+    rows[1].append(el('td', 'num', fmtSize(L.bytes[i])));
+    rows[2].append(el('td', 'num', `${pct(L.bytes[i], total).toFixed(1)}%`));
+    for (const r of rows) r.lastChild.classList.toggle('gone', !!gone);
+  }
+  const tb = el('tbody');
+  tb.append(...rows);
+  t.append(tb);
+}
+
+/** Columns grouped into hills, with x positions; heights come in drawStrata. */
+function strataLayout(W) {
+  const { data, rel } = stData;
+  const groups = centerOut(data.hills.filter((h) => h.size > 0)).map((h) => {
+    const hrel = join(rel, h.name);
+    let cols;
+    if (!h.dir) {
+      cols = [{ name: h.name, rel: hrel, size: h.size, layers: h.layers, file: true }];
+    } else {
+      cols = centerOut(h.parts.filter((p) => p.size > 0)).map((p) => ({ name: `${h.name}/${p.name}`, rel: join(hrel, p.name), size: p.size, layers: p.layers }));
+      if (h.rest.size > 0) cols.push({ name: `${h.name} (other)`, rel: hrel, size: h.rest.size, layers: h.rest.layers });
+    }
+    return { name: h.name, rel: hrel, size: h.size, cols };
+  });
+  if (data.loose.size > 0) groups.unshift({ name: 'files here', rel, size: data.loose.size, cols: [{ name: data.loose.name, rel, size: data.loose.size, layers: data.loose.layers, group: true }] });
+  if (data.more.size > 0) groups.push({ name: data.more.name, rel, size: data.more.size, cols: [{ name: data.more.name, rel, size: data.more.size, layers: data.more.layers, group: true }] });
+  const total = sum(groups.map((g) => g.size));
+  const gap = 2;
+  const scale = total > 0 ? Math.max(0, W - gap * (groups.length - 1)) / total : 0;
+  let x = 0;
+  for (const g of groups) {
+    g.x0 = x;
+    for (const c of g.cols) {
+      c.x0 = x;
+      x += c.size * scale;
+      c.x1 = x;
+    }
+    g.x1 = x;
+    x += gap;
+  }
+  return groups;
+}
+
+/** A closed smooth hill outline through `pts` (x, y) — quadratic curves through midpoints. */
+function smoothLine(ctx, pts) {
+  ctx.lineTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const mx = (pts[i][0] + pts[i + 1][0]) / 2, my = (pts[i][1] + pts[i + 1][1]) / 2;
+    ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+  }
+  ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+}
+
+function drawStrata() {
+  const stage = stCanvas.parentElement;
+  const W = stage.clientWidth - 16;
+  const H = stage.clientHeight;
+  if (W <= 0 || H <= 0 || $('#tab-strata').hidden) return;
+  const dpr = window.devicePixelRatio || 1;
+  stCanvas.width = Math.round(W * dpr);
+  stCanvas.height = Math.round(H * dpr);
+  stCanvas.style.width = `${W}px`;
+  stCanvas.style.height = `${H}px`;
+  const ctx = stCanvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  stCols = [];
+  if (!stData) return;
+  const dark = isDark();
+  const colors = ramp();
+  const ink = dark ? '#e3e6eb' : '#1c2026';
+  const muted = dark ? '#8b93a1' : '#6b7380';
+  const top = 34, base = H - 18, plotH = Math.max(20, base - top);
+  const groups = strataLayout(W);
+  const maxCol = Math.max(1, ...groups.flatMap((g) => g.cols.map((c) => c.size)));
+
+  // Column heights: bigger folders rise higher; each layer's share of a column is its share of the bytes.
+  for (const g of groups) {
+    for (const c of g.cols) {
+      // Height grows with size too (sqrt, so small folders stay visible as low mounds, not needles).
+      c.h = Math.max(3, plotH * Math.sqrt(c.size / maxCol));
+      const kept = c.size > 0 ? keptBytes(c.layers) / c.size : 0;
+      // Layer boundaries from the bottom (oldest) up; eroded layers removed, so the hill sinks.
+      let y = 0;
+      c.bounds = new Array(NL + 1).fill(0);
+      for (let i = NL - 1; i >= 0; i--) {
+        const gone = erodeK && i >= erodeK;
+        const t = gone || !c.size ? 0 : (c.layers.bytes[i] / c.size) * c.h;
+        c.bounds[i + 1] = y; // bottom of layer i
+        y += t;
+      }
+      c.bounds[0] = y; // surface
+      c.keptH = c.h * kept;
+      stCols.push(c);
+    }
+  }
+
+  // Each hill: layers as smooth bands, tapering to the ground at the hill's edges.
+  for (const g of groups) {
+    const w = g.x1 - g.x0;
+    if (w < 0.5) continue;
+    const pointsFor = (k) => {
+      const pts = [[g.x0, base]];
+      g.cols.forEach((c, i) => {
+        const y = base - c.bounds[k];
+        const cw = c.x1 - c.x0;
+        if (i === 0) pts.push([c.x0 + Math.min(cw * 0.3, 10), y]);
+        pts.push([(c.x0 + c.x1) / 2, y]);
+        if (i === g.cols.length - 1) pts.push([c.x1 - Math.min(cw * 0.3, 10), y]);
+      });
+      pts.push([g.x1, base]);
+      return pts;
+    };
+    for (let i = NL - 1; i >= 0; i--) {
+      if (erodeK && i >= erodeK) continue;
+      const upper = pointsFor(i); // top of layer i
+      const lower = pointsFor(i + 1).reverse();
+      ctx.beginPath();
+      ctx.moveTo(upper[0][0], upper[0][1]);
+      smoothLine(ctx, upper);
+      smoothLine(ctx, lower);
+      ctx.closePath();
+      ctx.fillStyle = colors[i];
+      ctx.fill();
+    }
+    // The original surface, dashed, while eroding.
+    if (erodeK) {
+      const ghost = g.cols.map((c) => {
+        let y = 0;
+        for (let i = 0; i < NL; i++) y += c.size ? (c.layers.bytes[i] / c.size) * c.h : 0;
+        return y;
+      });
+      const pts = [[g.x0, base]];
+      g.cols.forEach((c, i) => pts.push([(c.x0 + c.x1) / 2, base - ghost[i]]));
+      pts.push([g.x1, base]);
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      smoothLine(ctx, pts);
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = muted;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  // Ground line.
+  ctx.fillStyle = muted;
+  ctx.fillRect(0, base, W, 1);
+
+  // Hill names over the peaks, where they fit.
+  ctx.textBaseline = 'bottom';
+  ctx.textAlign = 'center';
+  ctx.font = '600 12px system-ui, sans-serif';
+  for (const g of groups) {
+    const w = g.x1 - g.x0;
+    const peak = Math.max(...g.cols.map((c) => (erodeK ? c.h : c.bounds[0])));
+    const text = w > 90 ? `${g.name} · ${fmtSize(g.size)}` : g.name;
+    if (ctx.measureText(text).width + 6 > w) continue;
+    ctx.fillStyle = ink;
+    ctx.fillText(text, (g.x0 + g.x1) / 2, base - peak - 4);
+  }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillStyle = muted;
+  ctx.fillText('↑ surface: used recently', 2, 2);
+  ctx.textBaseline = 'bottom';
+  ctx.fillText('width = size · deeper, darker layers = unused for longer', 2, H - 1);
+
+  // Drill line and core sample under the pointer.
+  if (stMouse) drawCore(ctx, base);
+}
+
+function colAt(x) {
+  return stCols.find((c) => x >= c.x0 && x < c.x1) || null;
+}
+
+function drawCore(ctx, base) {
+  const c = colAt(stMouse.x);
+  if (!c) { core.hidden = true; return; }
+  const dark = isDark();
+  ctx.strokeStyle = dark ? '#ffffff' : '#111111';
+  ctx.lineWidth = 1.5;
+  const x = Math.round(stMouse.x) + 0.5;
+  ctx.beginPath();
+  ctx.moveTo(x, base - c.bounds[0] - 6);
+  ctx.lineTo(x, base);
+  ctx.stroke();
+  // Which layer the drill tip is in.
+  const depth = base - stMouse.y;
+  let hit = -1;
+  for (let i = 0; i < NL; i++) if (depth <= c.bounds[i] && depth > c.bounds[i + 1]) hit = i;
+  core.textContent = '';
+  const other = c.name.endsWith('(other)') ? ' — its files and smaller folders' : '';
+  core.append(el('div', 'core-title', c.group ? c.name : absPath(c.rel) + other));
+  core.append(el('div', 'core-sub', `${fmtSize(c.size)} · core sample`));
+  const table = el('table');
+  const colors = ramp();
+  for (let i = 0; i < NL; i++) {
+    if (!c.layers.bytes[i]) continue;
+    const tr = el('tr');
+    if (i === hit) tr.classList.add('hit');
+    if (erodeK && i >= erodeK) tr.classList.add('gone');
+    const sw = el('span', 'swatch');
+    sw.style.background = colors[i];
+    const name = el('td');
+    name.append(sw, ` ${LAYER_NAMES[i]}`);
+    tr.append(name, el('td', 'num', fmtSize(c.layers.bytes[i])), el('td', 'num', `${pct(c.layers.bytes[i], c.size).toFixed(0)}%`), el('td', 'num', fmtFiles(c.layers.files[i])));
+    table.append(tr);
+  }
+  core.append(table);
+  if (!c.group && !c.file) core.append(el('div', 'hint', 'Click to dig into this folder'));
+  core.hidden = false;
+  const stage = stCanvas.parentElement.getBoundingClientRect();
+  let left = stMouse.x + 22;
+  if (left + core.offsetWidth > stage.width - 4) left = stMouse.x - core.offsetWidth - 14;
+  core.style.left = `${Math.max(4, left)}px`;
+  core.style.top = `${Math.max(4, Math.min(stMouse.y - 20, stage.height - core.offsetHeight - 4))}px`;
+}
+
+stCanvas.addEventListener('mousemove', (e) => {
+  const r = stCanvas.getBoundingClientRect();
+  stMouse = { x: e.clientX - r.left, y: e.clientY - r.top };
+  drawStrata();
+});
+stCanvas.addEventListener('mouseleave', () => { stMouse = null; core.hidden = true; drawStrata(); });
+stCanvas.addEventListener('click', (e) => {
+  const r = stCanvas.getBoundingClientRect();
+  const c = colAt(e.clientX - r.left);
+  if (!c || c.group || c.file || c.rel === selected) return;
+  stMouse = null;
+  core.hidden = true;
+  select(c.rel);
+});
+stCanvas.addEventListener('contextmenu', (e) => {
+  const r = stCanvas.getBoundingClientRect();
+  const c = colAt(e.clientX - r.left);
+  if (!c || c.file || !rootName) return;
+  e.preventDefault();
+  core.hidden = true;
+  openMenu(e.clientX, e.clientY, absPath(c.rel));
+});
+erodeInput.addEventListener('input', () => {
+  erodeK = Number(erodeInput.value);
+  saveView({ erode: erodeK });
+  renderStrataLegend();
+  drawStrata();
+});
+new ResizeObserver(() => requestAnimationFrame(drawStrata)).observe(stCanvas.parentElement);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { renderStrataLegend(); drawStrata(); });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawTreemap);
 
 // ---------- folder picker ----------

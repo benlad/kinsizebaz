@@ -60,9 +60,22 @@ button.primary:hover { filter: brightness(1.08); }
 .status .err { color: var(--warn); }
 
 main {
-  flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-  gap: 1px; background: var(--line);
+  /* --split: the tree pane's share of the width, set by dragging the splitter. */
+  flex: 1; min-height: 0; display: grid;
+  grid-template-columns: minmax(0, var(--split, 55.5%)) 7px minmax(0, 1fr);
+  background: var(--panel);
 }
+.splitter {
+  position: relative; cursor: col-resize; touch-action: none; background: var(--panel); outline: none;
+}
+.splitter::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: var(--line);
+  transition: background .1s, width .1s, left .1s;
+}
+.splitter:hover::before, .splitter:focus-visible::before, .splitter.dragging::before {
+  left: 2px; width: 3px; background: var(--accent);
+}
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
 .pane { background: var(--panel); min-height: 0; overflow: auto; position: relative; }
 .detail-pane { display: flex; flex-direction: column; overflow: hidden; }
 
@@ -134,7 +147,8 @@ table.list tr.click:hover td { background: var(--hover); }
 table.list .pct { min-width: 140px; }
 
 @media (max-width: 1000px) {
-  main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+  main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; gap: 1px; background: var(--line); }
+  .splitter { display: none; }
 }
 
 /* Live view while scanning */
@@ -258,3 +272,53 @@ button:disabled { opacity: .5; cursor: default; }
 .row.up .name { gap: 6px; padding-left: 20px; }
 .row.up .label { font-weight: 700; letter-spacing: 1px; }
 .row.up .up-icon { color: var(--accent); }
+
+/* Strata */
+.strata-wrap { display: flex; flex-direction: column; overflow: hidden; }
+.strata-wrap[hidden] { display: none; }
+.strata-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; flex-wrap: wrap; font-size: 12px; }
+.strata-bar input[type="range"] { width: 160px; accent-color: var(--accent); }
+.erode-label { font-weight: 600; min-width: 64px; }
+.erode-out { color: var(--muted); font-variant-numeric: tabular-nums; }
+.erode-out b { color: var(--text); }
+.strata-stage { position: relative; flex: 1; min-height: 0; padding: 0 8px; }
+#strata { display: block; cursor: crosshair; }
+.strata-stage .empty { position: absolute; inset: 0; }
+.core {
+  position: absolute; pointer-events: none; z-index: 5; min-width: 230px; max-width: 320px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .2); padding: 8px 10px; font-size: 12px;
+}
+.core-title { font-weight: 600; word-break: break-all; margin-bottom: 2px; }
+.core-sub { color: var(--muted); margin-bottom: 6px; }
+.core table { border-collapse: collapse; width: 100%; }
+.core td { padding: 1px 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.core td.num { text-align: right; }
+.core tr.hit td { background: var(--hover); font-weight: 600; }
+.core tr.gone td { color: var(--muted); text-decoration: line-through; }
+.core .hint { color: var(--muted); margin-top: 6px; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; }
+.strata-legend { margin: 4px 12px 10px; border-collapse: collapse; font-size: 12px; }
+.strata-legend td { padding: 2px 8px 2px 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.strata-legend td.num { text-align: right; color: var(--muted); }
+.strata-legend tr.gone td { color: var(--muted); text-decoration: line-through; }
+.strata-legend caption { caption-side: top; text-align: left; color: var(--muted); padding-bottom: 4px; }
+
+/* Narrow tree pane: drop the less important columns, last first, so Name and Size always fit. */
+.tree-pane { container-type: inline-size; }
+@container (max-width: 880px) {
+  .tree-pane .row { --cols: minmax(160px, 1fr) 84px 130px 84px 76px 66px; }
+  .tree-pane .row > :nth-child(7) { display: none; }
+}
+@container (max-width: 720px) {
+  .tree-pane .row { --cols: minmax(160px, 1fr) 84px 120px 84px; }
+  .tree-pane .row > :nth-child(5), .tree-pane .row > :nth-child(6) { display: none; }
+}
+@container (max-width: 560px) {
+  .tree-pane .row { --cols: minmax(140px, 1fr) 80px 110px; }
+  .tree-pane .row > :nth-child(4) { display: none; }
+}
+@container (max-width: 400px) {
+  .tree-pane .row { --cols: minmax(0, 1fr) 76px; }
+  .tree-pane .row > :nth-child(3) { display: none; }
+}
