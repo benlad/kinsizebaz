@@ -95,6 +95,10 @@ pub struct Settings {
     /// The folder scanned most recently, so "last scanned folder" survives a restart.
     #[serde(default)]
     pub last_scanned: Option<PathBuf>,
+    /// How many folders (the largest) each scan's history summary keeps; 0 turns history off.
+    /// None means the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_folders: Option<usize>,
 }
 
 fn yes() -> bool {
@@ -103,7 +107,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rescan: None, rescan_path: None, scan_at_startup: true, last_scanned: None }
+        Settings { rescan: None, rescan_path: None, scan_at_startup: true, last_scanned: None, history_folders: None }
     }
 }
 
@@ -312,6 +316,7 @@ mod tests {
             rescan_path: Some("/srv".into()),
             scan_at_startup: false,
             last_scanned: Some("/home".into()),
+            history_folders: Some(2500),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

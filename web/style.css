@@ -10,7 +10,8 @@
   --bar: #4d8af0;
   --bar-bg: #e7edf7;
   --warn: #c7731b;
-  --cols: minmax(220px, 1fr) 84px 130px 84px 76px 66px 136px;
+  --grow: #1f8a4c;
+  --shrink: #c8364c;
   color-scheme: light;
 }
 /* data-theme is set before the page draws (index.html) and by the theme button (app.js);
@@ -27,6 +28,8 @@
   --bar: #4d82dc;
   --bar-bg: #2a313c;
   --warn: #e39a4c;
+  --grow: #58c98a;
+  --shrink: #f0788a;
   color-scheme: dark;
 }
 /* Some browsers (and headless Firefox) ignore color-scheme for scrollbars. */
@@ -82,9 +85,16 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .pane { background: var(--panel); min-height: 0; overflow: auto; position: relative; }
 .detail-pane { display: flex; flex-direction: column; overflow: hidden; }
 
-/* Tree */
+/* Tree. Each column's width is a variable; an empty one drops the column (with its cells). */
+.tree-pane {
+  --w-name: minmax(220px, 1fr); --w-size: 84px; --w-pct: 130px; --w-change: ; --w-alloc: 84px;
+  --w-files: 76px; --w-dirs: 66px; --w-mod: 136px;
+}
+/* The Change column, shown once there is an earlier scan to compare with. */
+.tree-pane.with-change { --w-change: 84px; }
 .row {
-  display: grid; grid-template-columns: var(--cols); align-items: center; gap: 8px;
+  display: grid; align-items: center; gap: 8px;
+  grid-template-columns: var(--w-name) var(--w-size) var(--w-pct) var(--w-change) var(--w-alloc) var(--w-files) var(--w-dirs) var(--w-mod);
   padding: 0 12px; height: 26px; white-space: nowrap; cursor: default;
 }
 .row > div { overflow: hidden; text-overflow: ellipsis; }
@@ -309,25 +319,67 @@ button:disabled { opacity: .5; cursor: default; }
 .strata-legend tr.gone td { color: var(--muted); text-decoration: line-through; }
 .strata-legend caption { caption-side: top; text-align: left; color: var(--muted); padding-bottom: 4px; }
 
-/* Narrow tree pane: drop the less important columns, last first, so Name and Size always fit. */
+/* Narrow tree pane: drop the less important columns, so Name and Size always fit. */
 .tree-pane { container-type: inline-size; }
 @container (max-width: 880px) {
-  .tree-pane .row { --cols: minmax(160px, 1fr) 84px 130px 84px 76px 66px; }
-  .tree-pane .row > :nth-child(7) { display: none; }
+  .tree-pane .row { --w-name: minmax(160px, 1fr); --w-mod: ; }
+  .tree-pane .row > .c-mod { display: none; }
 }
 @container (max-width: 720px) {
-  .tree-pane .row { --cols: minmax(160px, 1fr) 84px 120px 84px; }
-  .tree-pane .row > :nth-child(5), .tree-pane .row > :nth-child(6) { display: none; }
+  .tree-pane .row { --w-pct: 120px; --w-files: ; --w-dirs: ; }
+  .tree-pane .row > .c-files, .tree-pane .row > .c-dirs { display: none; }
 }
 @container (max-width: 560px) {
-  .tree-pane .row { --cols: minmax(140px, 1fr) 80px 110px; }
-  .tree-pane .row > :nth-child(4) { display: none; }
+  .tree-pane .row { --w-name: minmax(140px, 1fr); --w-size: 80px; --w-pct: 110px; --w-alloc: ; }
+  .tree-pane .row > .c-alloc { display: none; }
 }
 @container (max-width: 400px) {
-  .tree-pane .row { --cols: minmax(0, 1fr) 76px; }
-  .tree-pane .row > :nth-child(3) { display: none; }
+  .tree-pane .row { --w-name: minmax(0, 1fr); --w-size: 76px; --w-pct: ; --w-change: ; }
+  .tree-pane .row > .c-pct, .tree-pane .row > .c-change { display: none; }
 }
 
 /* Theme button */
 .theme-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; }
 .theme-btn svg { width: 16px; height: 16px; flex: none; }
+
+/* Change column in the folder tree */
+.c-change { display: none; }
+.tree-pane.with-change .c-change { display: block; }
+.grow { color: var(--grow); }
+.shrink { color: var(--shrink); }
+.c-change.new { color: var(--accent); }
+
+/* Changes and History tabs */
+.hist-wrap { display: flex; flex-direction: column; }
+.hist-wrap[hidden] { display: none; }
+.hist-bar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); flex: none;
+  font-size: 13px; flex-wrap: wrap;
+}
+.hist-bar select {
+  font: inherit; color: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
+}
+.hist-bar .spacer { flex: 1; }
+.hist-settings-btn { padding: 3px 10px; font-size: 12px; }
+.changes-body { flex: 1; min-height: 0; overflow: auto; }
+.changes-head { padding: 12px 14px 8px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.changes-head .big { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.changes-note { margin: 0 14px 8px; padding: 6px 10px; border-radius: 6px; background: var(--hover); font-size: 12px; color: var(--muted); }
+table.changes .dbar-cell { width: 38%; min-width: 120px; }
+table.changes .path .rest { font-style: italic; }
+.dbar { position: relative; height: 10px; }
+.dbar::before { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--line); }
+.dbar span { position: absolute; top: 0; height: 100%; border-radius: 2px; }
+.dbar .up { left: 50%; background: var(--grow); }
+.dbar .down { right: 50%; background: var(--shrink); }
+.tag { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: var(--hover); color: var(--muted); }
+.tag.new { color: var(--accent); }
+.tag.gone { color: var(--shrink); }
+.hist-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+#hist { display: block; cursor: crosshair; }
+.hist-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 14px 10px; font-size: 12px; flex: none; }
+.hist-legend .item { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
+.hist-legend .item:hover { background: var(--hover); }
+.hist-legend .item.other { cursor: default; }
+.hist-legend .item.other:hover { background: none; }
+.hist-legend .sw { width: 10px; height: 10px; border-radius: 2px; flex: none; }

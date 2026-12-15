@@ -75,7 +75,7 @@ const chevronIcon = () => svgIcon('', 'M6 4l4 4-4 4', true);
 
 function pctCell(part, whole) {
   const p = whole == null ? 100 : pct(part, whole);
-  const cell = el('div', 'pct');
+  const cell = el('div', 'pct c-pct');
   const track = el('div', 'track');
   const fill = el('div', 'fill');
   fill.style.width = `${Math.min(100, p)}%`;
@@ -313,6 +313,7 @@ async function showResults(id, root) {
   loadedId = id;
   rootName = root;
   liveData = null;
+  await loadHistoryInfo();
   await loadTree();
   if (keep) {
     try {
@@ -334,6 +335,8 @@ function clearResults(message) {
   tmData = null;
   rgData = null;
   showStrata(null, '', message);
+  showHistoryMessage(message);
+  $('.tree-pane').classList.remove('with-change');
   drawTreemap();
   drawRings();
   loadedId = null;
@@ -427,16 +430,17 @@ function liveRow(node, rel, depth, parentSize, out) {
   const label = el('span', 'label', node.name);
   label.title = node.name;
   name.append(chev, folderIcon(), label);
-  const state = el('div', 'muted');
+  const state = el('div', 'muted c-mod');
   if (node.done) state.append(el('span', 'done', '✓ done'));
   else state.append(el('span', 'spin'), ' scanning');
   row.append(
     name,
     el('div', 'num', fmtSize(node.size)),
     pctCell(node.size, parentSize),
+    el('div', 'c-change'),
     el('div', 'num muted c-alloc', fmtSize(node.alloc)),
-    el('div', 'num muted', fmtNum(node.files)),
-    el('div', 'num muted', fmtNum(node.dirs)),
+    el('div', 'num muted c-files', fmtNum(node.files)),
+    el('div', 'num muted c-dirs', fmtNum(node.dirs)),
     state,
   );
   const toggleOpen = () => {
@@ -491,6 +495,8 @@ function renderLive() {
   if (activeTab === 'treemap') drawTreemap();
   if (activeTab === 'rings') drawRings();
   showStrata(null, '', 'Available when the scan finishes.');
+  showHistoryMessage('Available when the scan finishes.');
+  $('.tree-pane').classList.remove('with-change');
   for (const id of ['#ext-table', '#top-table']) {
     const t = $(id);
     if (!t.dataset.waiting) {
@@ -527,10 +533,11 @@ function makeItem(node, rel, depth, parentSize) {
     name,
     el('div', 'num', fmtSize(node.size)),
     pctCell(node.size, parentSize),
+    changeCell(node),
     el('div', 'num muted c-alloc', fmtSize(node.alloc)),
-    el('div', 'num muted', node.dir ? fmtNum(node.files) : ''),
-    el('div', 'num muted', node.dir ? fmtNum(node.dirs) : ''),
-    el('div', 'muted', fmtDate(node.mtime)),
+    el('div', 'num muted c-files', node.dir ? fmtNum(node.files) : ''),
+    el('div', 'num muted c-dirs', node.dir ? fmtNum(node.dirs) : ''),
+    el('div', 'muted c-mod', fmtDate(node.mtime)),
   );
 
   const kids = el('div', 'kids');
@@ -568,7 +575,7 @@ function renderChildren(it, data) {
 
 async function expand(it) {
   if (!it.loaded) {
-    const data = await api(nodeUrl(it.rel, '&depth=1&limit=500'));
+    const data = await api(nodeUrl(it.rel, `&depth=1&limit=500${sinceQuery()}`));
     renderChildren(it, data);
     it.loaded = true;
   }
@@ -593,7 +600,7 @@ async function loadTree() {
   treeEl.textContent = '';
   let root;
   try {
-    root = await api(nodeUrl('', '&depth=1&limit=500'));
+    root = await api(nodeUrl('', `&depth=1&limit=500${sinceQuery()}`));
   } catch (e) {
     emptyEl.textContent = e.message;
     emptyEl.hidden = false;
@@ -725,7 +732,7 @@ for (const btn of document.querySelectorAll('.tabs button')) {
     activeTab = btn.dataset.tab;
     saveView({ tab: activeTab });
     for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b === btn));
-    for (const t of ['treemap', 'rings', 'strata', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
+    for (const t of ['treemap', 'rings', 'strata', 'changes', 'history', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
     if (liveData) renderLive();
     else if (loadedId != null) renderDetail();
   });
@@ -760,6 +767,23 @@ async function renderDetail() {
       renderCrumbs(data);
       rgData = { data, rel };
       drawRings();
+    } else if (activeTab === 'changes') {
+      const info = await api(nodeUrl(rel, '&depth=0'));
+      if (token !== detailToken) return;
+      renderCrumbs(info);
+      await renderChanges(rel, info, token);
+    } else if (activeTab === 'history') {
+      const [info, series] = await Promise.all([
+        api(nodeUrl(rel, '&depth=0')),
+        api(`/api/history?path=${encodeURIComponent(rel)}&parts=6`),
+      ]);
+      if (token !== detailToken) return;
+      renderCrumbs(info);
+      hsData = { series, rel, info };
+      hsHover = null;
+      drawHistory();
+      renderHistSummary();
+      renderHistLegend();
     } else if (activeTab === 'ext') {
       const [info, list] = await Promise.all([
         api(nodeUrl(rel, '&depth=0')),
@@ -1261,6 +1285,458 @@ rgCanvas.addEventListener('contextmenu', (e) => {
 
 new ResizeObserver(() => requestAnimationFrame(drawRings)).observe(rgCanvas.parentElement);
 
+// ---------- history: shared ----------
+// The server keeps a summary (the largest folders) of each finished scan. The Change column and
+// the Changes tab compare the current results with one of them; the History tab charts them all.
+let histInfo = null; // /api/history/scans
+const sinceSel = $('#since');
+const fmtDelta = (d) => `${d > 0 ? '+' : d < 0 ? '−' : '±'}${fmtSize(Math.abs(d))}`;
+const deltaClass = (d) => (d > 0 ? 'grow' : d < 0 ? 'shrink' : 'muted');
+
+/** Stored summaries from before the current results, newest first. */
+const earlierScans = () => (histInfo && histInfo.current ? histInfo.scans.filter((t) => t < histInfo.current).reverse() : []);
+/** The chosen summary's time, or '' for the latest earlier one. */
+function sinceValue() {
+  const v = String(loadView().since || '');
+  return earlierScans().includes(Number(v)) ? v : '';
+}
+/** The summary compared with: the chosen one, or the latest earlier one; null if there is none. */
+const sinceAt = () => Number(sinceValue()) || earlierScans()[0] || null;
+const sinceQuery = () => (sinceAt() ? `&since=${sinceValue() || 'last'}` : '');
+
+async function loadHistoryInfo() {
+  try {
+    histInfo = await api('/api/history/scans');
+  } catch (e) {
+    histInfo = null;
+  }
+  renderSinceSelect();
+}
+
+function renderSinceSelect() {
+  const earlier = earlierScans();
+  sinceSel.textContent = '';
+  if (!earlier.length) {
+    sinceSel.append(el('option', null, 'No earlier scans yet'));
+    sinceSel.disabled = true;
+  } else {
+    sinceSel.disabled = false;
+    earlier.forEach((at, i) => {
+      const o = el('option', null, `${i ? '' : 'Previous scan · '}${fmtWhen(at)} · ${fmtSpan(serverNow() - at)} ago`);
+      o.value = i ? String(at) : '';
+      sinceSel.append(o);
+    });
+    sinceSel.value = sinceValue();
+  }
+  const on = earlier.length > 0 && !liveData;
+  $('.tree-pane').classList.toggle('with-change', on);
+  $('#change-head').title = on ? `Change since the scan of ${fmtDate(sinceAt())}` : '';
+}
+
+sinceSel.addEventListener('change', async () => {
+  saveView({ since: sinceSel.value });
+  renderSinceSelect();
+  // The tree's Change column is filled in as folders load: reload it where we are.
+  const keep = selected;
+  await loadTree();
+  if (keep) await select(keep);
+});
+
+function changeCell(node) {
+  const c = el('div', 'num c-change');
+  if (node.new) {
+    c.textContent = 'new';
+    c.classList.add('new');
+    c.title = 'Not in the compared scan: new, or grown from too small to be recorded';
+  } else if (node.change != null && node.change !== 0) {
+    c.textContent = fmtDelta(node.change);
+    c.classList.add(deltaClass(node.change));
+  }
+  return c;
+}
+
+// ---------- changes ----------
+async function renderChanges(rel, info, token) {
+  const body = $('#changes-body');
+  const say = (text) => body.replaceChildren(el('div', 'empty', text));
+  if (!histInfo) await loadHistoryInfo();
+  if (token !== detailToken) return;
+  if (!histInfo) return say('History is not available.');
+  if (!histInfo.folders && !earlierScans().length) {
+    return say('Scan history is off. Turn it on in History settings to see what changed between scans.');
+  }
+  const since = sinceValue();
+  const data = await api(`/api/changes?path=${encodeURIComponent(rel)}${since ? `&since=${since}` : ''}`);
+  if (token !== detailToken) return;
+  if (data.since == null) {
+    return say(`History starts with this scan. What changed will show here after the next scan of ${rootName}.`);
+  }
+  const c = data.changes;
+  if (!c) {
+    return say(`This folder was too small to be recorded in the scan of ${fmtDate(data.since)} (folders under ${fmtSize(data.cut)} were not kept). Its parent folders show what changed.`);
+  }
+  const frag = document.createDocumentFragment();
+  const head = el('div', 'changes-head');
+  head.append(
+    el('span', `big ${deltaClass(c.delta)}`, fmtDelta(c.delta)),
+    el('span', 'muted', `since ${fmtDate(data.since)} · ${fmtSize(c.then)} then, ${fmtSize(c.now)} now`),
+  );
+  const grew = c.rows.filter((r) => r.delta > 0).length;
+  const shrank = c.rows.filter((r) => r.delta < 0).length;
+  if (c.rows.length) head.append(el('span', 'muted', `· ${grew} grew, ${shrank} shrank or went`));
+  frag.append(head);
+  if (data.opts_changed) {
+    frag.append(el('p', 'changes-note', 'The scan options (excluded folders, one file system) have changed since then, so part of the difference may come from that.'));
+  }
+  if (!c.rows.length) {
+    frag.append(el('div', 'empty', `No folder changed by ${fmtSize(c.min_change)} or more.`));
+  } else {
+    const table = el('table', 'list changes');
+    headRow(table, [['Folder'], ['', 'dbar-cell'], ['Change', 'num'], ['Now', 'num'], ['']]);
+    const tbody = el('tbody');
+    const max = Math.max(...c.rows.map((r) => Math.abs(r.delta)), Math.abs(c.other));
+    const bar = (d) => {
+      const b = el('div', 'dbar');
+      const s = el('span', d > 0 ? 'up' : 'down');
+      s.style.width = `${(Math.abs(d) / max) * 50}%`;
+      b.append(s);
+      return b;
+    };
+    const rowFor = (label, d, now, tag, target, note) => {
+      const tr = el('tr', target != null ? 'click' : null);
+      const name = el('td', 'path');
+      name.append(label);
+      if (note) name.title = note;
+      const tdBar = el('td', 'dbar-cell');
+      tdBar.append(bar(d));
+      const tdTag = el('td');
+      if (tag) tdTag.append(el('span', `tag ${tag}`, tag));
+      tr.append(name, tdBar, el('td', `num ${deltaClass(d)}`, fmtDelta(d)), el('td', 'num muted', now == null ? '' : fmtSize(now)), tdTag);
+      if (target != null) tr.addEventListener('click', () => select(target));
+      tbody.append(tr);
+    };
+    for (const r of c.rows) {
+      const here = r.path || info.name || rootName;
+      const label = el('span', r.rest ? 'rest' : null, r.rest ? `${here} — other contents` : here);
+      const note = r.rest ? 'Files directly in this folder, and subfolders that changed too little to list' : r.kind === 'new' && data.cut ? `Not in the earlier scan: new, or grown from under ${fmtSize(data.cut)}` : '';
+      const tag = r.kind === 'new' || r.kind === 'gone' ? r.kind : null;
+      rowFor(label, r.delta, r.now, tag, r.kind === 'gone' ? null : join(rel, r.path), note);
+    }
+    if (Math.abs(c.other) >= 1024) {
+      rowFor(el('span', 'muted', `Smaller changes (under ${fmtSize(c.min_change)} each)`), c.other, null, null, null);
+    }
+    table.append(tbody);
+    frag.append(table);
+  }
+  if (data.cut) {
+    frag.append(el('p', 'changes-note', `Folders under ${fmtSize(data.cut)} were not recorded in that scan, so changes inside them count toward the folder that holds them.`));
+  }
+  body.replaceChildren(frag);
+}
+
+// ---------- history chart ----------
+// The folder's size over time, stacked by its largest subfolders, in the treemap's colours.
+const hsCanvas = $('#hist');
+const hsTip = $('#hist-tip');
+const hsMsg = $('#hist-msg');
+const rangeSel = $('#hist-range');
+let hsData = null; // { series, rel, info }
+let hsPlot = null; // laid-out points, for hover
+let hsHover = null; // { i, band }
+rangeSel.value = loadView().histRange ?? '90';
+
+function histColors(n, dark) {
+  const c = [];
+  for (let i = 0; i < n; i++) c.push(tileColor((i * 137.508 + 210) % 360, 0, dark, 'leaf'));
+  c.push(tileColor(0, 0, dark, 'other'));
+  return c;
+}
+
+/** Points in the chosen range; bands per point: the series' sizes, then "other". */
+function histPoints() {
+  const { series } = hsData;
+  const days = Number(rangeSel.value);
+  const from = days ? serverNow() - days * 86400 : -Infinity;
+  return series.points.filter((p) => p.at >= from).map((p) => {
+    const parts = p.parts.map((x) => x || 0);
+    const known = parts.reduce((a, b) => a + b, 0);
+    return { ...p, bands: p.size == null ? null : [...parts, Math.max(0, p.size - known)] };
+  });
+}
+
+/** A round step for about `n` axis ticks up to `max` bytes, and its unit. */
+function byteTicks(max, n = 4) {
+  let u = 0;
+  while (u < UNITS.length && max >= 1024 ** (u + 1) * 1.5) u++;
+  const unit = 1024 ** u;
+  const raw = max / unit / n;
+  const mag = 10 ** Math.floor(Math.log10(raw || 1));
+  const f = raw / mag;
+  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * mag * unit;
+  return { step, label: (v) => (v === 0 ? '0' : `${+(v / unit).toFixed(2)} ${u ? UNITS[u - 1] : 'B'}`) };
+}
+
+function drawHistory() {
+  const stage = hsCanvas.parentElement;
+  const W = stage.clientWidth;
+  const H = stage.clientHeight;
+  if (W <= 0 || H <= 0) return;
+  const dpr = window.devicePixelRatio || 1;
+  hsCanvas.width = Math.round(W * dpr);
+  hsCanvas.height = Math.round(H * dpr);
+  hsCanvas.style.width = `${W}px`;
+  hsCanvas.style.height = `${H}px`;
+  const ctx = hsCanvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  hsPlot = null;
+  hsTip.hidden = true;
+  const say = (t) => { hsMsg.textContent = t; hsMsg.hidden = !t; };
+  if (!hsData) return;
+  const { series } = hsData;
+  const pts = histPoints();
+  const shown = pts.filter((p) => p.bands);
+  if (!series.points.length) return say(histInfo && !histInfo.folders ? 'Scan history is off. Turn it on in History settings.' : 'No history yet: it starts with the next finished scan.');
+  if (!shown.length) return say(pts.length ? 'This folder was too small to be recorded in these scans.' : 'No scans in this period.');
+  if (shown.length === 1) say('Only one scan so far in this period: growth shows after the next one.');
+  else say('');
+
+  const dark = isDark();
+  const colors = histColors(series.names.length, dark);
+  const L = 64, R = 18, T = 14, B = 30;
+  const pw = W - L - R, ph = H - T - B;
+  const t0 = shown[0].at, t1 = shown[shown.length - 1].at;
+  const max = Math.max(...shown.map((p) => p.size)) * 1.08 || 1;
+  const x = (t) => L + (t1 > t0 ? ((t - t0) / (t1 - t0)) * pw : pw / 2);
+  const y = (v) => T + ph - (v / max) * ph;
+
+  // Grid and axes.
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillStyle = textColor(dark, true);
+  ctx.strokeStyle = dark ? '#2c323c' : '#e3e6eb';
+  ctx.lineWidth = 1;
+  const { step, label: tick } = byteTicks(max);
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (let v = 0; v <= max; v += step) {
+    ctx.beginPath();
+    ctx.moveTo(L, Math.round(y(v)) + 0.5);
+    ctx.lineTo(L + pw, Math.round(y(v)) + 0.5);
+    ctx.stroke();
+    ctx.fillText(tick(v), L - 8, y(v));
+  }
+  const span = t1 - t0;
+  const fmtAxis = (t) => new Date(t * 1000).toLocaleString(undefined, span > 300 * 86400
+    ? { month: 'short', year: 'numeric' } : span > 2 * 86400 ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  ctx.textBaseline = 'top';
+  const nx = span > 0 ? Math.max(2, Math.min(6, Math.floor(pw / 110))) : 1;
+  for (let k = 0; k < nx; k++) {
+    const t = span > 0 ? t0 + (span * k) / (nx - 1) : t0;
+    ctx.textAlign = span > 0 ? (k === 0 ? 'left' : k === nx - 1 ? 'right' : 'center') : 'center';
+    ctx.fillText(fmtAxis(t), x(t), T + ph + 8);
+  }
+
+  // Bands, bottom (largest subfolder) to top ("other"), in runs of points the folder was recorded in.
+  const runs = [];
+  let run = [];
+  for (const p of pts) {
+    if (p.bands) run.push(p); else if (run.length) { runs.push(run); run = []; }
+  }
+  if (run.length) runs.push(run);
+  const nb = series.names.length + 1;
+  const plot = [];
+  for (const r of runs) {
+    const cum = r.map((p) => { let a = 0; return [0, ...p.bands.map((b) => (a += b))]; });
+    for (let b = 0; b < nb; b++) {
+      ctx.beginPath();
+      if (r.length === 1) {
+        const px = x(r[0].at);
+        ctx.rect(px - 3, y(cum[0][b + 1]), 6, y(cum[0][b]) - y(cum[0][b + 1]));
+      } else {
+        r.forEach((p, i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, x(p.at), y(cum[i][b + 1])));
+        for (let i = r.length - 1; i >= 0; i--) ctx.lineTo(x(r[i].at), y(cum[i][b]));
+        ctx.closePath();
+      }
+      ctx.fillStyle = colors[b];
+      ctx.fill();
+    }
+    // The total as a line on top.
+    ctx.beginPath();
+    r.forEach((p, i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, x(p.at), y(p.size)));
+    ctx.strokeStyle = textColor(dark);
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    r.forEach((p, i) => plot.push({ p, x: x(p.at), cum: cum[i] }));
+  }
+  // Breaks where the scan options changed.
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = textColor(dark, true);
+  ctx.lineWidth = 1;
+  for (const p of shown.filter((q) => q.opts_changed)) {
+    ctx.beginPath();
+    ctx.moveTo(Math.round(x(p.at)) + 0.5, T);
+    ctx.lineTo(Math.round(x(p.at)) + 0.5, T + ph);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  hsPlot = { plot, y, T, ph, colors };
+
+  if (hsHover && plot[hsHover.i]) {
+    const h = plot[hsHover.i];
+    ctx.beginPath();
+    ctx.moveTo(Math.round(h.x) + 0.5, T);
+    ctx.lineTo(Math.round(h.x) + 0.5, T + ph);
+    ctx.strokeStyle = textColor(dark);
+    ctx.stroke();
+    for (let b = 1; b <= nb; b++) {
+      ctx.beginPath();
+      ctx.arc(h.x, y(h.cum[b]), b === hsHover.band + 1 ? 4.5 : 3, 0, TAU);
+      ctx.fillStyle = colors[b - 1];
+      ctx.fill();
+      ctx.strokeStyle = dark ? '#1c2027' : '#fff';
+      ctx.stroke();
+    }
+  }
+}
+
+function renderHistSummary() {
+  const sum = $('#hist-sum');
+  sum.textContent = '';
+  if (!hsData) return;
+  const shown = histPoints().filter((p) => p.bands);
+  if (shown.length < 2) return;
+  const d = shown[shown.length - 1].size - shown[0].size;
+  sum.append(el('span', deltaClass(d), fmtDelta(d)), ` since ${fmtDate(shown[0].at)} · ${shown.length} scans`);
+}
+
+function renderHistLegend() {
+  const lg = $('#hist-legend');
+  lg.textContent = '';
+  if (!hsData || !hsData.series.points.length) return;
+  const { series, rel } = hsData;
+  const colors = histColors(series.names.length, isDark());
+  const last = [...series.points].reverse().find((p) => p.size != null);
+  const item = (name, color, size, target) => {
+    const it = el('div', `item${target == null ? ' other' : ''}`);
+    const sw = el('span', 'sw');
+    sw.style.background = color;
+    it.append(sw, el('span', null, name));
+    if (size != null) it.append(el('span', 'muted', fmtSize(size)));
+    if (target != null) {
+      it.title = `Show ${name}`;
+      it.addEventListener('click', () => select(target));
+    }
+    lg.append(it);
+  };
+  series.names.forEach((n, i) => item(n, colors[i], last && last.parts[i], join(rel, n)));
+  if (last && (otherShown() || !series.names.length)) {
+    const other = last.size - last.parts.reduce((a, b) => a + (b || 0), 0);
+    item(series.names.length ? 'Everything else' : 'Total', colors[series.names.length], other, null);
+  }
+}
+
+/** Whether the "everything else" band has anything in it, in the points shown. */
+const otherShown = () => histPoints().some((p) => p.bands && p.bands[p.bands.length - 1] > 0);
+
+function histHit(e) {
+  if (!hsPlot || !hsPlot.plot.length) return null;
+  const r = hsCanvas.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  let best = 0;
+  hsPlot.plot.forEach((q, i) => { if (Math.abs(q.x - mx) < Math.abs(hsPlot.plot[best].x - mx)) best = i; });
+  const h = hsPlot.plot[best];
+  let band = -1;
+  for (let b = 0; b < h.cum.length - 1; b++) {
+    if (my <= hsPlot.y(h.cum[b]) && my >= hsPlot.y(h.cum[b + 1])) band = b;
+  }
+  return { i: best, band };
+}
+
+hsCanvas.addEventListener('mousemove', (e) => {
+  const h = histHit(e);
+  if (!h) return;
+  if (!hsHover || h.i !== hsHover.i || h.band !== hsHover.band) { hsHover = h; drawHistory(); }
+  const { p, cum } = hsPlot.plot[h.i];
+  const names = [...hsData.series.names, hsData.series.names.length ? 'Everything else' : 'Total'];
+  hsTip.textContent = '';
+  hsTip.append(el('div', null, fmtDate(p.at)), el('div', null, `Total ${fmtSize(p.size)}`));
+  for (let b = names.length - 1; b >= 0; b--) {
+    const v = cum[b + 1] - cum[b];
+    if (b === names.length - 1 && hsData.series.names.length && !otherShown()) continue;
+    const line = el('div', null, `${names[b]}: ${hsData.series.names[b] != null && p.parts[b] == null ? `under ${fmtSize(p.cut)}` : fmtSize(v)}`);
+    if (b === h.band) line.style.fontWeight = '600';
+    hsTip.append(line);
+  }
+  if (p.opts_changed) hsTip.append(el('div', null, 'Scan options changed here'));
+  placeTip(hsTip, e);
+});
+hsCanvas.addEventListener('mouseleave', () => { hsTip.hidden = true; if (hsHover) { hsHover = null; drawHistory(); } });
+hsCanvas.addEventListener('click', (e) => {
+  const h = histHit(e);
+  if (!h || h.band < 0 || h.band >= hsData.series.names.length) return;
+  hsTip.hidden = true;
+  select(join(hsData.rel, hsData.series.names[h.band]));
+});
+rangeSel.addEventListener('change', () => {
+  saveView({ histRange: rangeSel.value });
+  hsHover = null;
+  drawHistory();
+  renderHistSummary();
+});
+new ResizeObserver(() => requestAnimationFrame(drawHistory)).observe(hsCanvas.parentElement);
+
+/** Empty the Changes and History tabs, with a message. */
+function showHistoryMessage(text) {
+  $('#changes-body').replaceChildren(el('div', 'empty', text));
+  hsData = null;
+  drawHistory();
+  hsMsg.textContent = text;
+  hsMsg.hidden = !text;
+  renderHistSummary();
+  renderHistLegend();
+}
+
+// ---------- history settings ----------
+const histDlg = $('#hist-dlg');
+function renderHistInfo() {
+  const info = $('#hist-info');
+  info.textContent = '';
+  if (!histInfo) return;
+  const n = histInfo.scans.length;
+  if (histInfo.root) {
+    info.append(el('div', null, `${fmtNum(n)} ${n === 1 ? 'scan' : 'scans'} of ${histInfo.root} kept${histInfo.dir ? `, ${fmtSize(histInfo.bytes)}` : ''}`));
+  }
+  info.append(el('div', null, histInfo.dir ? `Saved in ${histInfo.dir}` : 'Kept in memory until the server restarts (there is no settings folder)'));
+}
+async function openHistorySettings() {
+  $('#hist-err').textContent = '';
+  await loadHistoryInfo();
+  if (!histInfo) return;
+  $('#hist-folders').value = histInfo.folders;
+  $('#hist-folders').max = histInfo.max_folders;
+  $('#hist-default').textContent = fmtNum(histInfo.default_folders);
+  renderHistInfo();
+  if (!histDlg.open) histDlg.showModal();
+}
+for (const b of document.querySelectorAll('.hist-settings-btn')) b.addEventListener('click', openHistorySettings);
+$('#hist-cancel').addEventListener('click', () => histDlg.close());
+histDlg.addEventListener('click', (e) => { if (e.target === histDlg) histDlg.close(); });
+$('#hist-save').addEventListener('click', async () => {
+  $('#hist-err').textContent = '';
+  try {
+    histInfo = await api('/api/history/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folders: Number($('#hist-folders').value) }),
+    });
+    renderSinceSelect();
+    histDlg.close();
+    if (loadedId != null) renderDetail();
+  } catch (e) {
+    $('#hist-err').textContent = e.message;
+  }
+});
+
 // ---------- strata ----------
 // Folders as hills (width = size), file age as layers: recently used at the surface, data
 // untouched for years in the deep, dark layers. An ordinal one-hue ramp, validated for both modes.
@@ -1656,6 +2132,8 @@ function applyTheme() {
     // Canvases pick their colours when drawn.
     drawTreemap();
     drawRings();
+    drawHistory();
+    renderHistLegend();
     renderStrataLegend();
     drawStrata();
   }

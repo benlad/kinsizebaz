@@ -1,5 +1,6 @@
 //! HTTP API and embedded web UI.
 
+use crate::history::{self, Baseline, History, Snapshot};
 use crate::scanner::{self, LiveDir, Node, Progress};
 use crate::schedule::{self, Schedule, Settings};
 use crate::Args;
@@ -49,6 +50,8 @@ struct ScanSlot {
     tree: Option<Arc<Node>>,
     /// When `tree` was produced (the end of the scan that made it).
     tree_at: Option<SystemTime>,
+    /// The folder `tree` is a scan of.
+    tree_root: Option<String>,
     /// When the last scan ended, however it ended.
     last_finished: Option<SystemTime>,
     /// The current (or last) scan was started by the schedule and keeps the previous results meanwhile.
@@ -70,6 +73,10 @@ pub struct AppState {
     settings: Mutex<Settings>,
     /// Differs between server runs, so pages can tell that the server restarted.
     instance: u64,
+    /// Summaries of earlier scans.
+    history: History,
+    /// The summary last compared with: (root, unix time, index).
+    baseline: Mutex<Option<(String, i64, Arc<Baseline>)>>,
 }
 
 #[derive(Clone, Default)]
@@ -95,8 +102,12 @@ impl AppState {
         } else {
             RescanCfg { schedule: settings.schedule(), path: settings.rescan_path.clone() }
         };
+        // History lives next to the settings file; without one, in memory for this run only.
+        let history = History::new(settings_path.as_ref().and_then(|p| p.parent()).map(|d| d.join("history")));
         Self {
             args,
+            history,
+            baseline: Mutex::new(None),
             rescan: RwLock::new(rescan),
             rescan_locked,
             settings_path,
@@ -112,6 +123,7 @@ impl AppState {
                 elapsed: Duration::ZERO,
                 tree: None,
                 tree_at: None,
+                tree_root: None,
                 last_finished: None,
                 scheduled: false,
             }),
@@ -165,6 +177,53 @@ impl AppState {
         }
         *current = next;
         Ok(())
+    }
+
+    /// How many folders each history summary keeps; 0: history is off.
+    fn history_folders(&self) -> usize {
+        self.settings.lock().unwrap().history_folders.unwrap_or(history::DEFAULT_FOLDERS)
+    }
+
+    /// Scan options that change totals, recorded with each summary to spot breaks in history.
+    fn options_key(&self) -> String {
+        let o = self.args.scan_options();
+        let mut ex: Vec<String> = o.exclude.iter().map(|p| p.display().to_string()).collect();
+        ex.sort();
+        format!("one_file_system={} exclude=[{}]", o.one_file_system, ex.join(","))
+    }
+
+    /// Save a summary of a finished scan in the history.
+    fn record_history(&self, tree: &Node, root: &str, at: SystemTime) {
+        let limit = self.history_folders();
+        if limit == 0 {
+            return;
+        }
+        let snap = Snapshot::from_tree(tree, root, &self.options_key(), unix(at) as i64, limit);
+        if let Err(e) = self.history.add(snap) {
+            eprintln!("Could not save scan history: {e}");
+        }
+    }
+
+    /// The summary to compare the current results with: the one taken at `since`, or else the
+    /// newest one from before the current results. Indexed once and cached.
+    fn baseline(&self, since: Option<i64>) -> Option<(Arc<Node>, Arc<Baseline>)> {
+        let (tree, root, at) = {
+            let s = self.slot.read().unwrap();
+            (s.tree.clone()?, s.tree_root.clone()?, unix(s.tree_at?) as i64)
+        };
+        let ats = self.history.list(&root);
+        let pick = since
+            .filter(|t| *t != at && ats.contains(t))
+            .or_else(|| ats.iter().rev().find(|t| **t < at).copied())?;
+        let mut cache = self.baseline.lock().unwrap();
+        if let Some((r, t, b)) = &*cache {
+            if *r == root && *t == pick {
+                return Some((tree, b.clone()));
+            }
+        }
+        let b = Arc::new(Baseline::new(&self.history.load(&root, pick)?));
+        *cache = Some((root, pick, b.clone()));
+        Some((tree, b))
     }
 
     pub fn set_next_rescan(&self, t: Option<SystemTime>) {
@@ -235,6 +294,10 @@ pub fn router(state: Shared) -> Router {
         .route("/api/top", get(top))
         .route("/api/strata", get(strata))
         .route("/api/extensions", get(extensions))
+        .route("/api/history", get(history_series))
+        .route("/api/history/scans", get(history_scans))
+        .route("/api/history/settings", axum::routing::put(put_history_settings))
+        .route("/api/changes", get(changes))
         .with_state(state)
 }
 
@@ -398,6 +461,7 @@ fn start_scan_task(st: &Shared, path: PathBuf, keep_previous: bool, reuse: Optio
         if !keep_previous {
             s.tree = None;
             s.tree_at = None;
+            s.tree_root = None;
         }
         s.id
     };
@@ -420,13 +484,20 @@ fn start_scan_task(st: &Shared, path: PathBuf, keep_previous: bool, reuse: Optio
         }
         s.elapsed = s.started.elapsed();
         s.last_finished = Some(SystemTime::now());
+        let mut finished = None;
         match result {
             Ok(tree) => {
                 let cancelled = progress.cancel.load(Relaxed);
                 // A cancelled rescan keeps the complete previous results rather than partial ones.
                 if !(cancelled && keep_previous && s.tree.is_some()) {
-                    s.tree = Some(Arc::new(tree));
+                    let tree = Arc::new(tree);
+                    s.tree = Some(tree.clone());
                     s.tree_at = s.last_finished;
+                    s.tree_root = Some(path.display().to_string());
+                    // Only complete scans go into the history.
+                    if !cancelled {
+                        finished = s.last_finished.map(|at| (tree, at));
+                    }
                 }
                 s.state = if cancelled { ScanState::Cancelled } else { ScanState::Done };
             }
@@ -437,6 +508,9 @@ fn start_scan_task(st: &Shared, path: PathBuf, keep_previous: bool, reuse: Optio
         }
         drop(s);
         st.wake.notify_one();
+        if let Some((tree, at)) = finished {
+            st.record_history(&tree, &path.display().to_string(), at);
+        }
     });
     Ok(id)
 }
@@ -458,6 +532,9 @@ struct NodeQuery {
     limit: Option<usize>,
     /// Omit children smaller than this fraction of the requested node.
     min_frac: Option<f64>,
+    /// Add each folder's change since this history summary (unix time; 0 or "last": the latest
+    /// one before the current results).
+    since: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -480,13 +557,21 @@ struct NodeOut<'a> {
     more: usize,
     #[serde(skip_serializing_if = "is_zero")]
     more_size: u64,
+    /// Change in size since the compared summary, for folders where it is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change: Option<i64>,
+    /// Not in the compared summary: new, or grown from under its smallest recorded folder.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    new: bool,
 }
 
 fn is_zero<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 
-fn node_out(n: &Node, depth: u32, limit: usize, min_size: u64) -> NodeOut<'_> {
+/// `base`: the summary to show changes against, and `n`'s path relative to the scan root.
+fn node_out<'a>(n: &'a Node, depth: u32, limit: usize, min_size: u64, base: Option<(&Baseline, &str)>) -> NodeOut<'a> {
+    let change = base.filter(|_| n.is_dir).and_then(|(b, rel)| b.change(rel, n.size));
     let mut out = NodeOut {
         name: &n.name,
         dir: n.is_dir,
@@ -500,6 +585,8 @@ fn node_out(n: &Node, depth: u32, limit: usize, min_size: u64) -> NodeOut<'_> {
         children: None,
         more: 0,
         more_size: 0,
+        change: change.map(|c| c.0),
+        new: change.is_some_and(|c| c.1),
     };
     if depth > 0 && n.is_dir {
         let shown: Vec<_> = n
@@ -507,7 +594,10 @@ fn node_out(n: &Node, depth: u32, limit: usize, min_size: u64) -> NodeOut<'_> {
             .iter()
             .take(limit)
             .take_while(|c| c.size >= min_size)
-            .map(|c| node_out(c, depth - 1, limit, min_size))
+            .map(|c| {
+                let crel = base.map(|(_, rel)| if rel.is_empty() { c.name.to_string() } else { format!("{rel}/{}", c.name) });
+                node_out(c, depth - 1, limit, min_size, base.zip(crel.as_deref()).map(|((b, _), r)| (b, r)))
+            })
             .collect();
         out.more = n.children.len() - shown.len();
         out.more_size = n.children[shown.len()..].iter().map(|c| c.size).sum();
@@ -517,12 +607,133 @@ fn node_out(n: &Node, depth: u32, limit: usize, min_size: u64) -> NodeOut<'_> {
 }
 
 async fn node(State(st): State<Shared>, Query(q): Query<NodeQuery>) -> Result<Response, ApiError> {
-    let tree = current_tree(&st)?;
+    let (tree, base) = match q.since.as_deref() {
+        Some(since) => {
+            let st2 = st.clone();
+            let since = since.parse().ok().filter(|t| *t != 0);
+            // Reading and indexing a summary touches the disk.
+            match tokio::task::spawn_blocking(move || st2.baseline(since)).await.ok().flatten() {
+                Some((tree, b)) => (tree, Some(b)),
+                None => (current_tree(&st)?, None),
+            }
+        }
+        None => (current_tree(&st)?, None),
+    };
     let n = tree.find(&q.path).ok_or_else(|| not_found("Path not found in scan"))?;
     let depth = q.depth.unwrap_or(1).min(4);
     let limit = q.limit.unwrap_or(1000).clamp(1, 5000);
     let min_size = (n.size as f64 * q.min_frac.unwrap_or(0.0).clamp(0.0, 1.0)) as u64;
-    Ok(Json(node_out(n, depth, limit, min_size)).into_response())
+    let rel = q.path.trim_matches('/');
+    Ok(Json(node_out(n, depth, limit, min_size, base.as_deref().map(|b| (b, rel)))).into_response())
+}
+
+// ---------- history ----------
+
+#[derive(Serialize)]
+struct HistoryScansOut {
+    /// The folder the current results are a scan of.
+    root: Option<String>,
+    /// Unix time of the current results.
+    current: Option<u64>,
+    /// Unix times of the stored summaries of `root`, oldest first.
+    scans: Vec<i64>,
+    /// Folders kept per summary; 0: history is off.
+    folders: usize,
+    default_folders: usize,
+    max_folders: usize,
+    /// Where summaries are saved; none: in memory until the server restarts.
+    dir: Option<String>,
+    /// Disk space the summaries of `root` take.
+    bytes: u64,
+}
+
+fn history_scans_out(st: &AppState) -> HistoryScansOut {
+    let (root, current) = {
+        let s = st.slot.read().unwrap();
+        (s.tree_root.clone(), s.tree_at.map(unix))
+    };
+    HistoryScansOut {
+        scans: root.as_deref().map(|r| st.history.list(r)).unwrap_or_default(),
+        bytes: root.as_deref().map(|r| st.history.bytes(r)).unwrap_or(0),
+        root,
+        current,
+        folders: st.history_folders(),
+        default_folders: history::DEFAULT_FOLDERS,
+        max_folders: history::MAX_FOLDERS,
+        dir: st.history.dir().map(|d| d.display().to_string()),
+    }
+}
+
+async fn history_scans(State(st): State<Shared>) -> Json<HistoryScansOut> {
+    Json(tokio::task::spawn_blocking(move || history_scans_out(&st)).await.unwrap())
+}
+
+#[derive(Deserialize)]
+struct HistorySettingsIn {
+    folders: usize,
+}
+
+async fn put_history_settings(State(st): State<Shared>, Json(req): Json<HistorySettingsIn>) -> Result<Json<HistoryScansOut>, ApiError> {
+    if req.folders != 0 && !(100..=history::MAX_FOLDERS).contains(&req.folders) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("Keep between 100 and {} folders per scan, or 0 to turn history off", history::MAX_FOLDERS),
+        ));
+    }
+    st.update_settings(|s| s.history_folders = (req.folders != history::DEFAULT_FOLDERS).then_some(req.folders))
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(tokio::task::spawn_blocking(move || history_scans_out(&st)).await.unwrap()))
+}
+
+#[derive(Deserialize)]
+struct ChangesQuery {
+    #[serde(default)]
+    path: String,
+    /// Unix time of the summary to compare with; left out: the latest before the current results.
+    since: Option<i64>,
+    limit: Option<usize>,
+}
+
+async fn changes(State(st): State<Shared>, Query(q): Query<ChangesQuery>) -> Result<Json<serde_json::Value>, ApiError> {
+    current_tree(&st)?;
+    let limit = q.limit.unwrap_or(200).clamp(1, 2000);
+    let opts = st.options_key();
+    tokio::task::spawn_blocking(move || {
+        let Some((tree, base)) = st.baseline(q.since) else {
+            return Ok(Json(json!({ "since": null })));
+        };
+        let rel = q.path.trim_matches('/');
+        let n = tree.find(rel).ok_or_else(|| not_found("Path not found in scan"))?;
+        let out = history::changes(n, rel, &base, limit);
+        Ok(Json(json!({
+            "since": base.at,
+            "cut": base.cut,
+            "opts_changed": base.opts != opts,
+            // None: this folder was too small to be recorded in that scan.
+            "changes": out,
+        })))
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    #[serde(default)]
+    path: String,
+    /// Subfolders to show as their own band.
+    parts: Option<usize>,
+}
+
+async fn history_series(State(st): State<Shared>, Query(q): Query<HistoryQuery>) -> Result<Json<history::Series>, ApiError> {
+    let root = st.slot.read().unwrap().tree_root.clone().ok_or_else(|| not_found("No scan results yet"))?;
+    let parts = q.parts.unwrap_or(6).clamp(0, 12);
+    tokio::task::spawn_blocking(move || {
+        let snaps = st.history.load_all(&root);
+        Json(history::series(&snaps, q.path.trim_matches('/'), parts))
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 #[derive(Deserialize)]

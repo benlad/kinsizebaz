@@ -51,7 +51,7 @@ FROM gcr.io/distroless/cc-debian12
 COPY --from=build /kinsizebaz /usr/local/bin/kinsizebaz
 # Mount the host filesystem (read-only) at /host. Only /host may be scanned.
 # Pseudo filesystems under it (/host/proc, /host/sys, ...) are skipped automatically.
-# Settings changed in the UI (rescan schedule, last scanned folder) live in /data:
+# Settings changed in the UI (rescan schedule, last scanned folder) and scan history live in /data:
 # mount a volume there to keep them across container restarts.
 ENV KSB_BIND=0.0.0.0:8080 \
     KSB_ROOTS=/host \

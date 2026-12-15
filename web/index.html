@@ -35,8 +35,8 @@
   <main>
     <section class="pane tree-pane">
       <div class="row head">
-        <div>Name</div><div class="num">Size</div><div>% of parent</div>
-        <div class="num c-alloc">On disk</div><div class="num">Files</div><div class="num">Folders</div><div>Modified</div>
+        <div>Name</div><div class="num">Size</div><div class="c-pct">% of parent</div><div id="change-head" class="num c-change">Change</div>
+        <div class="num c-alloc">On disk</div><div class="num c-files">Files</div><div class="num c-dirs">Folders</div><div class="c-mod">Modified</div>
       </div>
       <div id="up-row" class="row up" role="button" tabindex="0" hidden></div>
       <div id="tree" role="tree"></div>
@@ -52,6 +52,8 @@
         <button role="tab" data-tab="treemap" aria-selected="true">Treemap</button>
         <button role="tab" data-tab="rings" aria-selected="false">Rings</button>
         <button role="tab" data-tab="strata" aria-selected="false">Strata</button>
+        <button role="tab" data-tab="changes" aria-selected="false">Changes</button>
+        <button role="tab" data-tab="history" aria-selected="false">History</button>
         <button role="tab" data-tab="ext" aria-selected="false">File types</button>
         <button role="tab" data-tab="top" aria-selected="false">Largest files</button>
       </div>
@@ -83,6 +85,35 @@
           <div id="core" class="core" hidden></div>
         </div>
         <table id="strata-legend" class="strata-legend" aria-label="Age layers of this folder"></table>
+      </div>
+      <div id="tab-changes" class="tab hist-wrap" hidden>
+        <div class="hist-bar">
+          <label for="since">Compared with</label>
+          <select id="since"></select>
+          <span class="spacer"></span>
+          <button type="button" class="hist-settings-btn">History settings…</button>
+        </div>
+        <div id="changes-body" class="changes-body"></div>
+      </div>
+      <div id="tab-history" class="tab hist-wrap" hidden>
+        <div class="hist-bar">
+          <label for="hist-range">Show</label>
+          <select id="hist-range">
+            <option value="30">Last month</option>
+            <option value="90" selected>Last 3 months</option>
+            <option value="365">Last year</option>
+            <option value="0">Everything</option>
+          </select>
+          <span id="hist-sum" class="muted"></span>
+          <span class="spacer"></span>
+          <button type="button" class="hist-settings-btn">History settings…</button>
+        </div>
+        <div class="hist-stage">
+          <canvas id="hist" aria-label="Folder size over time"></canvas>
+          <div id="hist-tip" class="tip" hidden></div>
+          <div id="hist-msg" class="empty" hidden></div>
+        </div>
+        <div id="hist-legend" class="hist-legend"></div>
       </div>
       <div id="tab-ext" class="tab" hidden><table id="ext-table" class="list"></table></div>
       <div id="tab-top" class="tab" hidden><table id="top-table" class="list"></table></div>
@@ -144,6 +175,30 @@
       <span class="spacer"></span>
       <button id="sched-cancel" type="button">Close</button>
       <button id="sched-save" type="button" class="primary">Save</button>
+    </div>
+  </dialog>
+
+  <dialog id="hist-dlg" class="dialog sched" aria-labelledby="hist-dlg-title">
+    <div class="picker-head" id="hist-dlg-title">Scan history</div>
+    <div class="sched-body">
+      <label class="opt">Keep the largest
+        <input id="hist-folders" type="number" min="0" max="100000" step="1000" aria-describedby="hist-help">
+        folders of each scan</label>
+      <div id="hist-help" class="muted note">
+        More folders show changes in smaller folders, but take more disk space (about 40 bytes per
+        folder per scan). 0 turns history off. The default is <span id="hist-default"></span>.
+      </div>
+      <div class="muted note">
+        Every scan from the last 2 days is kept, then one a day for a month, one a week for a year,
+        and one a month after that.
+      </div>
+      <div id="hist-info" class="muted sched-info"></div>
+      <div id="hist-err" class="err" role="alert"></div>
+    </div>
+    <div class="picker-foot">
+      <span class="spacer"></span>
+      <button id="hist-cancel" type="button">Close</button>
+      <button id="hist-save" type="button" class="primary">Save</button>
     </div>
   </dialog>
 

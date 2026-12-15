@@ -1,6 +1,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("KinSizeBaz is a Linux application (it relies on st_blocks, inodes and /proc/self/mountinfo).");
 
+mod history;
 mod schedule;
 mod scanner;
 mod web;

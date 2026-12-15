@@ -4,7 +4,8 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 
 - Parallel scanner (rayon). Symlinks are not followed and hard links are counted once.
 - Pseudo filesystems (proc, sysfs, cgroup, ...) are found in `/proc/self/mountinfo` and skipped.
-- Expandable folder tree with size, % of parent, size on disk, file and folder counts, newest modification.
+- Expandable folder tree with size, % of parent, change since an earlier scan, size on disk, file
+  and folder counts, newest modification.
 - Browse for the folder to scan in a lazily loaded folder tree.
 - Live view while scanning: folder totals and treemap grow as the scan runs.
 - Strata view: folders as hills (width = size), file age as layers, from recently used at the
@@ -15,6 +16,10 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 - Squarified treemap (click to drill down, Backspace to go up), file-type breakdown, largest files.
 - Ring chart (sunburst): the folder in the centre and four levels around it, each segment's angle
   its share of its parent. Click a segment to centre it, click the centre to go up.
+- Scan history: after each scan, a summary of its largest folders is kept (see
+  [Scan history](#scan-history)). The **Changes** tab lists the folders that grew or shrank most
+  since an earlier scan, and the **History** tab charts a folder's size over time, stacked by its
+  largest subfolders.
 - A single self-contained binary: the UI is compiled in.
 
 ![Folder tree and treemap](docs/screenshots/treemap.png)
@@ -62,6 +67,26 @@ During a scheduled rescan the previous results stay on screen until the new scan
 finishes, and are kept if it is cancelled or fails. Results are held in memory only,
 so a restart needs a new scan (combine `--scan` and `--rescan` for an always-current view).
 
+## Scan history
+
+After each complete scan, the server saves a summary of it: the sizes of its 10,000 largest
+folders (every folder's parent is always included). That is enough to show what changed, and
+how a folder grew, without keeping whole scans. Change the number in **History settings…**
+(Changes or History tab), from 100 to 100,000; 0 turns history off. More folders show changes in
+smaller folders, at about 40 bytes per folder per scan.
+
+- Summaries are saved in a `history` folder next to the settings file
+  (`~/.config/kinsizebaz/history`, or `/data/history` in Docker), one folder per scanned root.
+  Without a settings folder they are kept in memory until the server restarts.
+- Every scan from the last 2 days is kept, then one a day for a month, one a week for a year,
+  and one a month after that.
+- Changes are shown for the deepest folders that explain them: if `/home/ben/Downloads` grew,
+  that is listed, not also `/home` and `/home/ben`. The rows add up to the folder's total change.
+- Folders too small to be in an earlier summary show as "new" when they are now big enough
+  to be recorded.
+- If the scan options (`--exclude`, `--one-file-system`) change, the Changes tab says so and the
+  History chart marks the scan, since totals can jump for that reason alone.
+
 The UI can list every file name the server can read, so keep it on localhost
 or set `--roots` when exposing it.
 
@@ -84,7 +109,8 @@ docker run -d --name kinsizebaz -p 127.0.0.1:8080:8080 \
 ```
 
 - The host's `/` is mounted read-only at `/host`; only `/host` may be scanned.
-- Settings from the UI (rescan schedule, last folder) are saved in the `/data` volume.
+- Settings from the UI (rescan schedule, last folder) and the scan history are saved in the
+  `/data` volume.
 - Set `TZ` so a daily or weekly rescan time means your local time (the default is UTC).
 - Any option can be set by its environment variable, for example `KSB_RESCAN=03:00`.
 
@@ -110,7 +136,11 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 | GET | `/api/schedule` | Rescan schedule, next rescan time, where settings are saved |
 | PUT | `/api/schedule` `{"rescan": "03:00", "path": "/srv"}` | Change the schedule (`rescan` as for `--rescan`; `rescan: null` turns it off, `path: null` means last scanned folder) |
 | POST | `/api/rescan` | Rescan now, keeping current results until it finishes |
-| GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0` | Subtree, children sorted by size |
+| GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0&since=` | Subtree, children sorted by size. With `since` (a summary's unix time, or `last` for the one before the current results), folders get `change` (bytes) or `new` |
+| GET | `/api/history/scans` | Stored summaries of the current results' folder, the folders-per-scan setting, where they are saved |
+| PUT | `/api/history/settings` `{"folders": 10000}` | Folders kept per summary (100–100000; 0 turns history off) |
+| GET | `/api/changes?path=&since=&limit=200` | What changed in a folder since a summary (default: the one before the current results), as the deepest folders that explain it |
+| GET | `/api/history?path=&parts=6` | A folder's size in every stored summary, with its largest subfolders' sizes |
 | GET | `/api/top?path=&limit=100` | Largest files |
 | GET | `/api/strata?path=&limit=40&sub=12` | Subfolders with bytes and files per age band (last used), for the Strata view |
 | GET | `/api/extensions?path=&limit=100` | Size per file extension |

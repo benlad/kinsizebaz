@@ -11,7 +11,7 @@ services:
     volumes:
       # The host's filesystem, read-only. Only /host may be scanned.
       - /:/host:ro
-      # Settings changed in the UI (rescan schedule, last scanned folder).
+      # Settings changed in the UI (rescan schedule, last scanned folder) and scan history.
       - kinsizebaz-data:/data
     environment:
       # Time zone for scheduled rescans ("daily at 03:00" means 03:00 here).
