@@ -1838,8 +1838,13 @@ async function openSchedule({ path } = {}) {
     return;
   }
   const spec = c.rescan || '';
+  const weekly = /^(\w+)\s+(\d\d:\d\d)$/.exec(spec);
   if (!spec) {
     setKind('off');
+  } else if (weekly) {
+    setKind('weekly');
+    $('#sched-day').value = weekly[1];
+    $('#sched-wtime').value = weekly[2];
   } else if (spec.includes(':')) {
     setKind('daily');
     $('#sched-time').value = spec;
@@ -1862,6 +1867,7 @@ async function openSchedule({ path } = {}) {
 function scheduleSpec() {
   const kind = schedKind();
   if (kind === 'daily') return $('#sched-time').value;
+  if (kind === 'weekly') return `${$('#sched-day').value} ${$('#sched-wtime').value}`;
   if (kind === 'every') return `${$('#sched-n').value}${$('#sched-unit').value}`;
   return null;
 }
@@ -1876,6 +1882,7 @@ for (const r of document.querySelectorAll('input[name="sched-kind"]')) {
 }
 $('#sched-path').addEventListener('input', () => schedCfg && renderScheduleInfo(schedCfg));
 for (const id of ['#sched-n', '#sched-unit']) $(id).addEventListener('input', () => setKind('every'));
+for (const id of ['#sched-day', '#sched-wtime']) $(id).addEventListener('input', () => setKind('weekly'));
 $('#sched-browse').addEventListener('click', () => openPicker({
   initial: $('#sched-path').value || rootName || pathInput.value,
   title: 'Choose a folder to rescan',

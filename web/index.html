@@ -113,6 +113,17 @@
         <label class="opt"><input type="radio" name="sched-kind" value="off"> Off</label>
         <label class="opt"><input type="radio" name="sched-kind" value="daily"> Every day at
           <input id="sched-time" type="time" value="03:00" aria-label="Time of day"></label>
+        <label class="opt"><input type="radio" name="sched-kind" value="weekly"> Every week on
+          <select id="sched-day" aria-label="Day of the week">
+            <option value="mon">Monday</option>
+            <option value="tue">Tuesday</option>
+            <option value="wed">Wednesday</option>
+            <option value="thu">Thursday</option>
+            <option value="fri">Friday</option>
+            <option value="sat">Saturday</option>
+            <option value="sun" selected>Sunday</option>
+          </select> at
+          <input id="sched-wtime" type="time" value="03:00" aria-label="Time of day"></label>
         <label class="opt"><input type="radio" name="sched-kind" value="every"> Every
           <input id="sched-n" type="number" min="1" max="999" value="6" aria-label="Interval">
           <select id="sched-unit" aria-label="Unit"><option value="m">minutes</option><option value="h" selected>hours</option><option value="d">days</option></select>

@@ -35,7 +35,8 @@ pub struct Args {
     pub scan: Option<PathBuf>,
 
     /// Rescan the last scanned folder on a schedule: a daily local time such as 03:00,
-    /// or an interval after the previous scan finished, such as 30m, 6h or 1d.
+    /// a weekly day and time such as "sun 03:00", or an interval after the previous scan
+    /// finished, such as 30m, 6h or 1d.
     /// Overrides (and locks) the schedule set in the UI.
     #[arg(long, env = "KSB_RESCAN", value_parser = schedule::parse)]
     pub rescan: Option<schedule::Schedule>,

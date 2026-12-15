@@ -48,7 +48,7 @@ Linux only: the build fails on other platforms by design.
 | `--exclude` | `KSB_EXCLUDE` | | Extra folders to skip |
 | `--one-file-system` | `KSB_ONE_FILE_SYSTEM` | off | Don't cross mount points |
 | `--scan` | `KSB_SCAN` | | Folder to scan at startup |
-| `--rescan` | `KSB_RESCAN` | | Rescan the last scanned folder daily at a local time (`03:00`) or at an interval after the last scan ended (`30m`, `6h`, `1d`). Overrides, and locks, the schedule set in the UI |
+| `--rescan` | `KSB_RESCAN` | | Rescan the last scanned folder daily at a local time (`03:00`), weekly on a day at a local time (`sun 03:00`), or at an interval after the last scan ended (`30m`, `6h`, `1d`). Overrides, and locks, the schedule set in the UI |
 | `--config` | `KSB_CONFIG` | `~/.config/kinsizebaz/settings.json` | Where settings changed in the UI are saved |
 
 Rescans can also be scheduled from the UI (**Schedule** button, the footer, or right-click a
@@ -83,7 +83,7 @@ docker run -d --name kinsizebaz -p 127.0.0.1:8080:8080 \
 
 - The host's `/` is mounted read-only at `/host`; only `/host` may be scanned.
 - Settings from the UI (rescan schedule, last folder) are saved in the `/data` volume.
-- Set `TZ` so a daily rescan time means your local time (the default is UTC).
+- Set `TZ` so a daily or weekly rescan time means your local time (the default is UTC).
 - Any option can be set by its environment variable, for example `KSB_RESCAN=03:00`.
 
 Tags: `latest` and `1.2.3` / `1.2` for releases (git tags `v*`), `edge` for the
@@ -106,7 +106,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 | GET | `/api/browse?path=/abs/dir` | Subfolders of a folder, for the folder picker (no path: starting points) |
 | GET | `/api/live?path=&depth=2&limit=200` | Folder totals so far while a scan runs (top 3 levels, folders only) |
 | GET | `/api/schedule` | Rescan schedule, next rescan time, where settings are saved |
-| PUT | `/api/schedule` `{"rescan": "03:00", "path": "/srv"}` | Change the schedule (`rescan: null` turns it off, `path: null` means last scanned folder) |
+| PUT | `/api/schedule` `{"rescan": "03:00", "path": "/srv"}` | Change the schedule (`rescan` as for `--rescan`; `rescan: null` turns it off, `path: null` means last scanned folder) |
 | POST | `/api/rescan` | Rescan now, keeping current results until it finishes |
 | GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0` | Subtree, children sorted by size |
 | GET | `/api/top?path=&limit=100` | Largest files |

@@ -17,7 +17,7 @@ services:
       # Time zone for scheduled rescans ("daily at 03:00" means 03:00 here).
       TZ: ${TZ:-UTC}
       # KSB_SCAN: /host            # scan on startup
-      # KSB_RESCAN: "03:00"        # fixed schedule (locks the one in the UI)
+      # KSB_RESCAN: "03:00"        # fixed schedule: "03:00", "sun 03:00" or "6h" (locks the one in the UI)
       # KSB_ONE_FILE_SYSTEM: "true"
     restart: unless-stopped
 

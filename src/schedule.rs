@@ -1,7 +1,8 @@
-//! Scheduled rescans: at a time of day, or a fixed interval after the last scan finished.
+//! Scheduled rescans: at a time of day, on a day of the week, or a fixed interval after the last
+//! scan finished.
 
 use crate::web::AppState;
-use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDateTime, NaiveTime, TimeZone};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, NaiveDateTime, NaiveTime, TimeZone, Weekday};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,8 @@ use std::time::{Duration, SystemTime};
 pub enum Schedule {
     /// Every day at this local time.
     Daily(NaiveTime),
+    /// Every week on this day at this local time.
+    Weekly(Weekday, NaiveTime),
     /// This long after the last scan finished.
     Every(Duration),
 }
@@ -20,6 +23,7 @@ impl fmt::Display for Schedule {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Schedule::Daily(t) => write!(f, "daily at {}", t.format("%H:%M")),
+            Schedule::Weekly(d, t) => write!(f, "weekly on {} at {}", day_name(*d), t.format("%H:%M")),
             Schedule::Every(d) => {
                 let m = d.as_secs() / 60;
                 if m % 1440 == 0 {
@@ -35,10 +39,11 @@ impl fmt::Display for Schedule {
 }
 
 impl Schedule {
-    /// The form `parse` accepts: `03:00`, `90m`, `6h`, `1d`.
+    /// The form `parse` accepts: `03:00`, `mon 03:00`, `90m`, `6h`, `1d`.
     pub fn spec(&self) -> String {
         match self {
             Schedule::Daily(t) => t.format("%H:%M").to_string(),
+            Schedule::Weekly(d, t) => format!("{} {}", day_name(*d)[..3].to_lowercase(), t.format("%H:%M")),
             Schedule::Every(d) => {
                 let m = d.as_secs() / 60;
                 if m % 1440 == 0 {
@@ -50,6 +55,28 @@ impl Schedule {
                 }
             }
         }
+    }
+
+    /// When a daily or weekly schedule runs next, strictly after `now`; none for intervals.
+    fn next_fixed(&self, now: DateTime<Local>) -> Option<SystemTime> {
+        let naive = match *self {
+            Schedule::Daily(at) => next_daily_naive(now.naive_local(), at),
+            Schedule::Weekly(day, at) => next_weekly_naive(now.naive_local(), day, at),
+            Schedule::Every(_) => return None,
+        };
+        Some(to_local(naive, now))
+    }
+}
+
+fn day_name(d: Weekday) -> &'static str {
+    match d {
+        Weekday::Mon => "Monday",
+        Weekday::Tue => "Tuesday",
+        Weekday::Wed => "Wednesday",
+        Weekday::Thu => "Thursday",
+        Weekday::Fri => "Friday",
+        Weekday::Sat => "Saturday",
+        Weekday::Sun => "Sunday",
     }
 }
 
@@ -123,15 +150,22 @@ impl Settings {
     }
 }
 
-/// Parse `HH:MM` (daily, local time) or an interval such as `90m`, `6h` or `1d`.
+/// Parse `HH:MM` (daily, local time), `DAY HH:MM` (weekly, e.g. `mon 03:00` or `monday 03:00`)
+/// or an interval such as `90m`, `6h` or `1d`.
 pub fn parse(s: &str) -> Result<Schedule, String> {
     let s = s.trim();
+    if let Some((day, time)) = s.split_once(char::is_whitespace) {
+        let day: Weekday = day.parse().map_err(|_| format!("invalid day {day:?}: use mon, tue, wed, thu, fri, sat or sun"))?;
+        return NaiveTime::parse_from_str(time.trim(), "%H:%M")
+            .map(|t| Schedule::Weekly(day, t))
+            .map_err(|_| format!("invalid time {:?}: use DAY HH:MM, e.g. sun 03:00", time.trim()));
+    }
     if s.contains(':') {
         return NaiveTime::parse_from_str(s, "%H:%M")
             .map(Schedule::Daily)
             .map_err(|_| format!("invalid time {s:?}: use HH:MM, e.g. 03:00"));
     }
-    let err = || format!("invalid rescan schedule {s:?}: use a time like 03:00 or an interval like 30m, 6h, 1d");
+    let err = || format!("invalid rescan schedule {s:?}: use a time like 03:00, a day and time like sun 03:00, or an interval like 30m, 6h, 1d");
     let unit = s.chars().last().ok_or_else(err)?;
     let mult = match unit {
         'm' => 60,
@@ -156,8 +190,18 @@ fn next_daily_naive(now: NaiveDateTime, at: NaiveTime) -> NaiveDateTime {
     }
 }
 
-fn next_daily(now: DateTime<Local>, at: NaiveTime) -> SystemTime {
-    let mut naive = next_daily_naive(now.naive_local(), at);
+/// The first `day` at `at` strictly after `now` (naive local times).
+fn next_weekly_naive(now: NaiveDateTime, day: Weekday, at: NaiveTime) -> NaiveDateTime {
+    let ahead = (day.num_days_from_monday() + 7 - now.weekday().num_days_from_monday()) % 7;
+    let t = (now.date() + ChronoDuration::days(ahead.into())).and_time(at);
+    if t > now {
+        t
+    } else {
+        t + ChronoDuration::days(7)
+    }
+}
+
+fn to_local(mut naive: NaiveDateTime, now: DateTime<Local>) -> SystemTime {
     // A time that is skipped by a DST change happens an hour later that day.
     for _ in 0..3 {
         if let Some(t) = Local.from_local_datetime(&naive).earliest() {
@@ -172,24 +216,22 @@ fn next_daily(now: DateTime<Local>, at: NaiveTime) -> SystemTime {
 /// every round, so it can be changed (or turned off) while this runs.
 pub async fn run(state: Arc<AppState>) {
     let mut current: Option<Schedule> = None;
-    let mut daily_next: Option<SystemTime> = None;
+    // The next run of a daily or weekly schedule.
+    let mut fixed_next: Option<SystemTime> = None;
     // After a failed interval rescan, don't retry before this.
     let mut not_before: Option<SystemTime> = None;
     loop {
         let schedule = state.schedule();
         if schedule != current {
             current = schedule;
-            daily_next = match schedule {
-                Some(Schedule::Daily(at)) => Some(next_daily(Local::now(), at)),
-                _ => None,
-            };
+            fixed_next = schedule.and_then(|s| s.next_fixed(Local::now()));
             not_before = None;
         }
         let now = SystemTime::now();
         let info = state.rescan_info();
         let due = match schedule {
             None => None,
-            Some(Schedule::Daily(_)) => daily_next,
+            Some(Schedule::Daily(_) | Schedule::Weekly(..)) => fixed_next,
             // Measured from the end of the last scan, so a manual scan resets the clock.
             // While a scan runs, the next one is not known yet.
             Some(Schedule::Every(d)) if !info.running => {
@@ -200,8 +242,8 @@ pub async fn run(state: Arc<AppState>) {
         state.set_next_rescan(due);
 
         if due.is_some_and(|d| d <= now) {
-            if let Some(Schedule::Daily(at)) = schedule {
-                daily_next = Some(next_daily(Local::now(), at));
+            if let Some(s) = schedule {
+                fixed_next = s.next_fixed(Local::now());
             }
             match (info.target, info.running) {
                 (Some(target), false) => {
@@ -244,13 +286,17 @@ mod tests {
         assert_eq!(parse(" 6h "), Ok(Schedule::Every(Duration::from_secs(6 * 3600))));
         assert_eq!(parse("90m"), Ok(Schedule::Every(Duration::from_secs(5400))));
         assert_eq!(parse("1d"), Ok(Schedule::Every(Duration::from_secs(86400))));
-        for bad in ["", "25:00", "6", "h", "0h", "6x", "-1h"] {
+        assert_eq!(parse("sun 03:00"), Ok(Schedule::Weekly(Weekday::Sun, NaiveTime::from_hms_opt(3, 0, 0).unwrap())));
+        assert_eq!(parse("Monday  22:15"), Ok(Schedule::Weekly(Weekday::Mon, NaiveTime::from_hms_opt(22, 15, 0).unwrap())));
+        for bad in ["", "25:00", "6", "h", "0h", "6x", "-1h", "sun", "sun 25:00", "xyz 03:00", "sun 6h"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert_eq!(parse("1d").unwrap().to_string(), "every 1d");
         assert_eq!(parse("90m").unwrap().to_string(), "every 90m");
         assert_eq!(parse("03:30").unwrap().to_string(), "daily at 03:30");
-        for spec in ["03:30", "90m", "6h", "2d"] {
+        assert_eq!(parse("wed 04:05").unwrap().to_string(), "weekly on Wednesday at 04:05");
+        assert_eq!(parse("Friday 04:05").unwrap().spec(), "fri 04:05");
+        for spec in ["03:30", "sat 03:30", "90m", "6h", "2d"] {
             assert_eq!(parse(spec).unwrap().spec(), spec);
         }
         assert_eq!(parse("120m").unwrap().spec(), "2h");
@@ -284,5 +330,16 @@ mod tests {
         assert_eq!(next_daily_naive(dt("2026-12-15 01:00"), at), dt("2026-12-15 03:00"));
         assert_eq!(next_daily_naive(dt("2026-12-15 03:00"), at), dt("2026-12-16 03:00"));
         assert_eq!(next_daily_naive(dt("2026-12-31 22:00"), at), dt("2027-01-01 03:00"));
+    }
+
+    #[test]
+    fn next_weekly_time() {
+        // 2026-12-15 is a Tuesday.
+        let at = NaiveTime::from_hms_opt(3, 0, 0).unwrap();
+        assert_eq!(next_weekly_naive(dt("2026-12-15 01:00"), Weekday::Tue, at), dt("2026-12-15 03:00"));
+        assert_eq!(next_weekly_naive(dt("2026-12-15 03:00"), Weekday::Tue, at), dt("2026-12-22 03:00"));
+        assert_eq!(next_weekly_naive(dt("2026-12-15 12:00"), Weekday::Wed, at), dt("2026-12-16 03:00"));
+        assert_eq!(next_weekly_naive(dt("2026-12-15 12:00"), Weekday::Mon, at), dt("2026-12-21 03:00"));
+        assert_eq!(next_weekly_naive(dt("2026-12-31 12:00"), Weekday::Sun, at), dt("2027-01-03 03:00"));
     }
 }
