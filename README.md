@@ -19,6 +19,8 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 
 ![Folder tree and treemap](docs/screenshots/treemap.png)
 
+![Ring chart: the folder in the centre, each ring one level deeper](docs/screenshots/rings.png)
+
 ![Strata view: file age as layers](docs/screenshots/strata.png)
 
 <details>
