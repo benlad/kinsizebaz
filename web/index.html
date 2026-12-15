@@ -5,6 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>KinSizeBaz</title>
   <link rel="stylesheet" href="/style.css">
+  <script>
+    // Apply the saved theme before the page draws, so it never flashes the wrong one.
+    (function () {
+      var pref = 'auto';
+      try { pref = (JSON.parse(localStorage.getItem('kinsizebaz.view')) || {}).theme || 'auto'; } catch (e) {}
+      var dark = pref === 'dark' || (pref !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    })();
+  </script>
 </head>
 <body>
   <div id="offline" class="banner" role="alert" hidden></div>
@@ -19,6 +28,7 @@
     </form>
     <div id="status" class="status" aria-live="polite"></div>
     <button id="sched-btn" type="button" title="Scheduled rescans">Schedule</button>
+    <button id="theme-btn" type="button" class="theme-btn"></button>
   </header>
 
   <main>
@@ -49,9 +59,16 @@
       </div>
       <div id="tab-strata" class="tab strata-wrap" hidden>
         <div class="strata-bar">
-          <label for="erode">Erode data not used in</label>
-          <input id="erode" type="range" min="0" max="7" step="1" value="0" aria-describedby="erode-out">
-          <span id="erode-label" class="erode-label">off</span>
+          <span class="hide-ctl">
+            <label for="erode">Hide files not used in</label>
+            <input id="erode" type="range" min="0" max="7" step="1" value="0" aria-describedby="erode-out">
+            <span id="erode-label" class="erode-label">off</span>
+          </span>
+          <span class="hide-ctl">
+            <label for="hide-recent">Hide files used in the last</label>
+            <input id="hide-recent" type="range" min="0" max="7" step="1" value="0" aria-describedby="erode-out">
+            <span id="recent-label" class="erode-label">off</span>
+          </span>
           <span id="erode-out" class="erode-out" aria-live="polite"></span>
         </div>
         <div class="strata-stage">

@@ -8,8 +8,9 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 - Browse for the folder to scan in a lazily loaded folder tree.
 - Live view while scanning: folder totals and treemap grow as the scan runs.
 - Strata view: folders as hills (width = size), file age as layers, from recently used at the
-  surface to untouched for years deep down. Hover to drill a core sample, click to dig in, and
-  slide "erode data not used in…" to see how much old data there is. Age is the later of
+  surface to untouched for years deep down. Hover to drill a core sample, click to dig in, and use
+  "Hide files not used in…" and "Hide files used in the last…" to see how much space old (or
+  recent) files take. Age is the later of
   access and change time, so it is only as fresh as the mount's `atime` setting allows.
 - Squarified treemap (click to drill down, Backspace to go up), file-type breakdown, largest files.
 - A single self-contained binary: the UI is compiled in.

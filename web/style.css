@@ -11,22 +11,23 @@
   --bar-bg: #e7edf7;
   --warn: #c7731b;
   --cols: minmax(220px, 1fr) 84px 130px 84px 76px 66px 136px;
-  color-scheme: light dark;
+  color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #15181d;
-    --panel: #1c2027;
-    --text: #e3e6eb;
-    --muted: #8b93a1;
-    --line: #2c323c;
-    --hover: #242a33;
-    --sel: #233a5e;
-    --accent: #6d9cf5;
-    --bar: #4d82dc;
-    --bar-bg: #2a313c;
-    --warn: #e39a4c;
-  }
+/* data-theme is set before the page draws (index.html) and by the theme button (app.js);
+   "auto" resolves to light or dark from the system setting. */
+:root[data-theme="dark"] {
+  --bg: #15181d;
+  --panel: #1c2027;
+  --text: #e3e6eb;
+  --muted: #8b93a1;
+  --line: #2c323c;
+  --hover: #242a33;
+  --sel: #233a5e;
+  --accent: #6d9cf5;
+  --bar: #4d82dc;
+  --bar-bg: #2a313c;
+  --warn: #e39a4c;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -191,10 +192,8 @@ table.list caption.empty { caption-side: top; }
 .banner { padding: 8px 16px; font-size: 13px; border-bottom: 1px solid; }
 .banner.offline { background: #fdecc8; color: #5c3b00; border-color: #e8c26e; }
 .banner.online { background: #dcf3e3; color: #14522b; border-color: #9bd3ad; }
-@media (prefers-color-scheme: dark) {
-  .banner.offline { background: #4a3510; color: #ffdf9e; border-color: #7a5a1c; }
-  .banner.online { background: #183d26; color: #b6ebc8; border-color: #2c6a43; }
-}
+:root[data-theme="dark"] .banner.offline { background: #4a3510; color: #ffdf9e; border-color: #7a5a1c; }
+:root[data-theme="dark"] .banner.online { background: #183d26; color: #b6ebc8; border-color: #2c6a43; }
 
 /* Dialogs */
 .dialog {
@@ -260,7 +259,7 @@ button:disabled { opacity: .5; cursor: default; }
   box-shadow: 0 0 0 1px var(--panel);
 }
 .tm-hover.other { border-style: dashed; }
-@media (prefers-color-scheme: dark) { .tm-hover { background: rgba(255, 255, 255, .14); } }
+:root[data-theme="dark"] .tm-hover { background: rgba(255, 255, 255, .14); }
 
 /* ".." row: pinned under the column headers */
 .row.up {
@@ -279,6 +278,10 @@ button:disabled { opacity: .5; cursor: default; }
 .strata-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; flex-wrap: wrap; font-size: 12px; }
 .strata-bar input[type="range"] { width: 160px; accent-color: var(--accent); }
 .erode-label { font-weight: 600; min-width: 64px; }
+.hide-ctl { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.hide-ctl label { min-width: 168px; }
+.strata-bar input[type="range"] { width: 130px; }
+.erode-out { flex-basis: 100%; }
 .erode-out { color: var(--muted); font-variant-numeric: tabular-nums; }
 .erode-out b { color: var(--text); }
 .strata-stage { position: relative; flex: 1; min-height: 0; padding: 0 8px; }
@@ -322,3 +325,7 @@ button:disabled { opacity: .5; cursor: default; }
   .tree-pane .row { --cols: minmax(0, 1fr) 76px; }
   .tree-pane .row > :nth-child(3) { display: none; }
 }
+
+/* Theme button */
+.theme-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; }
+.theme-btn svg { width: 16px; height: 16px; flex: none; }

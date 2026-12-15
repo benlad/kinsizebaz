@@ -804,7 +804,7 @@ const canvas = $('#treemap');
 const tip = $('#tip');
 let tmData = null;
 let hits = [];
-const isDark = () => matchMedia('(prefers-color-scheme: dark)').matches;
+const isDark = () => document.documentElement.dataset.theme === 'dark';
 
 /** Squarified treemap layout (Bruls, Huizing, van Wijk). Items must be sorted by value, descending. */
 function squarify(items, x, y, w, h) {
@@ -1009,12 +1009,19 @@ const erodeInput = $('#erode');
 let stData = null; // { data, rel }
 let stCols = []; // laid-out columns, for hit testing
 let stMouse = null;
-let erodeK = Math.min(NL - 1, Math.max(0, Number(loadView().erode) || 0)); // layers >= erodeK are eroded (0 = off)
+const recentInput = $('#hide-recent');
+// Hidden layers: old ones from erodeK on (0 = none), recent ones below recentK (0 = none).
+let erodeK = Math.min(NL - 1, Math.max(0, Number(loadView().erode) || 0));
+let recentK = Math.min(NL - 1, Math.max(0, Number(loadView().hideRecent) || 0));
+if (erodeK && recentK >= erodeK) recentK = 0;
 erodeInput.value = erodeK;
+recentInput.value = recentK;
+const isHidden = (i) => (erodeK && i >= erodeK) || i < recentK;
+const anyHidden = () => erodeK > 0 || recentK > 0;
 
 const ramp = () => (isDark() ? RAMP_DARK : RAMP_LIGHT);
 const sum = (a) => a.reduce((t, x) => t + x, 0);
-const keptBytes = (layers) => (erodeK ? sum(layers.bytes.slice(0, erodeK)) : sum(layers.bytes));
+const keptBytes = (layers) => sum(layers.bytes.filter((_, i) => !isHidden(i)));
 /** Largest in the middle, smaller ones alternating outwards: reads as a ridge. */
 function centerOut(arr) {
   const out = [];
@@ -1033,18 +1040,26 @@ function showStrata(data, rel, message) {
 
 function renderErodeOut() {
   $('#erode-label').textContent = ERODE_NAMES[erodeK];
+  $('#recent-label').textContent = ERODE_NAMES[recentK];
   const out = $('#erode-out');
   out.textContent = '';
   if (!stData) return;
   const L = stData.data.layers;
   const total = sum(L.bytes);
-  if (!erodeK) {
-    out.append('Slide to see how much is old data');
+  if (!anyHidden()) {
+    out.append('Slide to hide old or recent files and see how much space they take');
     return;
   }
-  const gone = sum(L.bytes.slice(erodeK));
-  const files = sum(L.files.slice(erodeK));
-  out.append(el('b', null, fmtSize(gone)), ` (${pct(gone, total).toFixed(1)}%) in ${fmtFiles(files)} not used in ${ERODE_NAMES[erodeK]}`);
+  let gone = 0, goneFiles = 0, shownFiles = 0;
+  for (let i = 0; i < NL; i++) {
+    if (isHidden(i)) { gone += L.bytes[i]; goneFiles += L.files[i]; } else shownFiles += L.files[i];
+  }
+  const shown = total - gone;
+  // What is still showing, in words.
+  const window = erodeK && recentK ? `last used between ${ERODE_NAMES[recentK]} and ${ERODE_NAMES[erodeK]} ago`
+    : erodeK ? `used in the last ${ERODE_NAMES[erodeK]}` : `not used in ${ERODE_NAMES[recentK]}`;
+  out.append('Hidden ', el('b', null, fmtSize(gone)), ` (${pct(gone, total).toFixed(1)}%, ${fmtFiles(goneFiles)}) · showing `,
+    el('b', null, fmtSize(shown)), ` (${pct(shown, total).toFixed(1)}%, ${fmtFiles(shownFiles)}) ${window}`);
 }
 
 function renderStrataLegend() {
@@ -1058,7 +1073,7 @@ function renderStrataLegend() {
   const rows = [el('tr'), el('tr'), el('tr')];
   const colors = ramp();
   for (let i = 0; i < NL; i++) {
-    const gone = erodeK && i >= erodeK;
+    const gone = isHidden(i);
     const name = el('td');
     const sw = el('span', 'swatch');
     sw.style.background = colors[i];
@@ -1149,7 +1164,7 @@ function drawStrata() {
       let y = 0;
       c.bounds = new Array(NL + 1).fill(0);
       for (let i = NL - 1; i >= 0; i--) {
-        const gone = erodeK && i >= erodeK;
+        const gone = isHidden(i);
         const t = gone || !c.size ? 0 : (c.layers.bytes[i] / c.size) * c.h;
         c.bounds[i + 1] = y; // bottom of layer i
         y += t;
@@ -1177,7 +1192,7 @@ function drawStrata() {
       return pts;
     };
     for (let i = NL - 1; i >= 0; i--) {
-      if (erodeK && i >= erodeK) continue;
+      if (isHidden(i)) continue;
       const upper = pointsFor(i); // top of layer i
       const lower = pointsFor(i + 1).reverse();
       ctx.beginPath();
@@ -1189,7 +1204,7 @@ function drawStrata() {
       ctx.fill();
     }
     // The original surface, dashed, while eroding.
-    if (erodeK) {
+    if (anyHidden()) {
       const ghost = g.cols.map((c) => {
         let y = 0;
         for (let i = 0; i < NL; i++) y += c.size ? (c.layers.bytes[i] / c.size) * c.h : 0;
@@ -1219,7 +1234,7 @@ function drawStrata() {
   ctx.font = '600 12px system-ui, sans-serif';
   for (const g of groups) {
     const w = g.x1 - g.x0;
-    const peak = Math.max(...g.cols.map((c) => (erodeK ? c.h : c.bounds[0])));
+    const peak = Math.max(...g.cols.map((c) => (anyHidden() ? c.h : c.bounds[0])));
     const text = w > 90 ? `${g.name} · ${fmtSize(g.size)}` : g.name;
     if (ctx.measureText(text).width + 6 > w) continue;
     ctx.fillStyle = ink;
@@ -1266,7 +1281,7 @@ function drawCore(ctx, base) {
     if (!c.layers.bytes[i]) continue;
     const tr = el('tr');
     if (i === hit) tr.classList.add('hit');
-    if (erodeK && i >= erodeK) tr.classList.add('gone');
+    if (isHidden(i)) tr.classList.add('gone');
     const sw = el('span', 'swatch');
     sw.style.background = colors[i];
     const name = el('td');
@@ -1306,15 +1321,85 @@ stCanvas.addEventListener('contextmenu', (e) => {
   core.hidden = true;
   openMenu(e.clientX, e.clientY, absPath(c.rel));
 });
-erodeInput.addEventListener('input', () => {
+// The two sliders can't cross: something always stays visible.
+function onHideChange(which) {
   erodeK = Number(erodeInput.value);
-  saveView({ erode: erodeK });
+  recentK = Number(recentInput.value);
+  if (erodeK && recentK >= erodeK) {
+    if (which === 'old') recentK = erodeK - 1;
+    else erodeK = recentK + 1 < NL ? recentK + 1 : 0;
+    erodeInput.value = erodeK;
+    recentInput.value = recentK;
+  }
+  saveView({ erode: erodeK, hideRecent: recentK });
   renderStrataLegend();
   drawStrata();
-});
+}
+erodeInput.addEventListener('input', () => onHideChange('old'));
+recentInput.addEventListener('input', () => onHideChange('recent'));
 new ResizeObserver(() => requestAnimationFrame(drawStrata)).observe(stCanvas.parentElement);
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { renderStrataLegend(); drawStrata(); });
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawTreemap);
+
+// ---------- theme ----------
+// Auto follows the system setting; Light and Dark override it. Remembered with the view.
+const THEMES = {
+  auto: { label: 'Auto', next: 'light', tip: 'Theme: Auto (follows your system). Click for Light' },
+  light: { label: 'Light', next: 'dark', tip: 'Theme: Light. Click for Dark' },
+  dark: { label: 'Dark', next: 'auto', tip: 'Theme: Dark. Click for Auto' },
+};
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+const themeBtn = $('#theme-btn');
+let themePref = THEMES[loadView().theme] ? loadView().theme : 'auto';
+
+function themeIcon(pref) {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = (d, filled) => {
+    const p = document.createElementNS(SVG, 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('fill', filled ? 'currentColor' : 'none');
+    if (!filled) {
+      p.setAttribute('stroke', 'currentColor');
+      p.setAttribute('stroke-width', '1.5');
+      p.setAttribute('stroke-linecap', 'round');
+      p.setAttribute('stroke-linejoin', 'round');
+    }
+    svg.append(p);
+  };
+  if (pref === 'light') {
+    path('M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6zM8 1.2v1.4M8 13.4v1.4M1.2 8h1.4M13.4 8h1.4M3.2 3.2l1 1M11.8 11.8l1 1M3.2 12.8l1-1M11.8 4.2l1-1');
+  } else if (pref === 'dark') {
+    path('M13.6 10.1A5.8 5.8 0 0 1 5.9 2.4a5.8 5.8 0 1 0 7.7 7.7z');
+  } else {
+    path('M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z');
+    path('M8 2a6 6 0 0 0 0 12z', true);
+  }
+  return svg;
+}
+
+function applyTheme() {
+  const dark = themePref === 'dark' || (themePref === 'auto' && systemDark.matches);
+  const changed = isDark() !== dark;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const t = THEMES[themePref];
+  themeBtn.replaceChildren(themeIcon(themePref), el('span', null, t.label));
+  themeBtn.title = t.tip;
+  themeBtn.setAttribute('aria-label', t.tip);
+  if (changed) {
+    // Canvases pick their colours when drawn.
+    drawTreemap();
+    renderStrataLegend();
+    drawStrata();
+  }
+}
+
+themeBtn.addEventListener('click', () => {
+  themePref = THEMES[themePref].next;
+  saveView({ theme: themePref });
+  applyTheme();
+});
+systemDark.addEventListener('change', () => { if (themePref === 'auto') applyTheme(); });
+applyTheme();
 
 // ---------- folder picker ----------
 const picker = $('#picker');
