@@ -1,13 +1,25 @@
+# Run KinSizeBaz from the published image:
+#   docker compose up -d
+# then open http://127.0.0.1:8080 and scan /host.
+# To build the image from this source instead, see docker-compose.build.yml.
 services:
   kinsizebaz:
-    build: .
-    image: kinsizebaz
+    image: ghcr.io/benlad/kinsizebaz:latest
     ports:
       # Bound to localhost only: the UI shows file names from the whole host.
       - "127.0.0.1:8080:8080"
     volumes:
+      # The host's filesystem, read-only. Only /host may be scanned.
       - /:/host:ro
-    # environment:
-    #   KSB_SCAN: /host          # scan on startup
-    #   KSB_ONE_FILE_SYSTEM: "true"
+      # Settings changed in the UI (rescan schedule, last scanned folder).
+      - kinsizebaz-data:/data
+    environment:
+      # Time zone for scheduled rescans ("daily at 03:00" means 03:00 here).
+      TZ: ${TZ:-UTC}
+      # KSB_SCAN: /host            # scan on startup
+      # KSB_RESCAN: "03:00"        # fixed schedule (locks the one in the UI)
+      # KSB_ONE_FILE_SYSTEM: "true"
     restart: unless-stopped
+
+volumes:
+  kinsizebaz-data:

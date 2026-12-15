@@ -50,12 +50,35 @@ or set `--roots` when exposing it.
 
 ## Docker
 
+Images for amd64 and arm64 are published at `ghcr.io/benlad/kinsizebaz`.
+Get [docker-compose.yml](docker-compose.yml), then:
+
 ```sh
-docker compose up -d --build
+TZ=Europe/London docker compose up -d
 # open http://127.0.0.1:8080 and scan /host
 ```
 
-The host's `/` is mounted read-only at `/host`; only `/host` may be scanned.
+or without compose:
+
+```sh
+docker run -d --name kinsizebaz -p 127.0.0.1:8080:8080 \
+  -v /:/host:ro -v kinsizebaz-data:/data -e TZ=Europe/London \
+  --restart unless-stopped ghcr.io/benlad/kinsizebaz:latest
+```
+
+- The host's `/` is mounted read-only at `/host`; only `/host` may be scanned.
+- Settings from the UI (rescan schedule, last folder) are saved in the `/data` volume.
+- Set `TZ` so a daily rescan time means your local time (the default is UTC).
+- Any option can be set by its environment variable, for example `KSB_RESCAN=03:00`.
+
+Tags: `latest` and `1.2.3` / `1.2` for releases (git tags `v*`), `edge` for the
+latest commit on `main`.
+
+To build the image from source instead:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
 
 ## API
 
@@ -76,3 +99,7 @@ The host's `/` is mounted read-only at `/host`; only `/host` may be scanned.
 | GET | `/api/extensions?path=&limit=100` | Size per file extension |
 
 `path` is relative to the scanned root, `/`-separated.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
