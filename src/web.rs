@@ -222,6 +222,7 @@ pub fn router(state: Shared) -> Router {
         .route("/", get(|| async { asset("text/html; charset=utf-8", include_str!("../web/index.html")) }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_str!("../web/app.js")) }))
         .route("/style.css", get(|| async { asset("text/css; charset=utf-8", include_str!("../web/style.css")) }))
+        .route("/favicon.svg", get(|| async { asset("image/svg+xml", include_str!("../web/favicon.svg")) }))
         .route("/api/config", get(config))
         .route("/api/status", get(status))
         .route("/api/scan", post(start_scan))
