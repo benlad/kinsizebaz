@@ -29,6 +29,8 @@
   --warn: #e39a4c;
   color-scheme: dark;
 }
+/* Some browsers (and headless Firefox) ignore color-scheme for scrollbars. */
+* { scrollbar-color: color-mix(in srgb, var(--muted) 50%, transparent) transparent; }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }

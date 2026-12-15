@@ -2,3 +2,4 @@ target
 .git
 .cargo
 *.md
+docs

@@ -15,6 +15,19 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 - Squarified treemap (click to drill down, Backspace to go up), file-type breakdown, largest files.
 - A single self-contained binary: the UI is compiled in.
 
+![Folder tree and treemap](docs/screenshots/treemap.png)
+
+![Strata view: file age as layers](docs/screenshots/strata.png)
+
+<details>
+<summary>More screenshots</summary>
+
+![File types](docs/screenshots/file-types.png)
+
+![Largest files](docs/screenshots/largest-files.png)
+
+</details>
+
 ## Run locally
 
 ```sh
