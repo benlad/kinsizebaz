@@ -49,6 +49,7 @@
       <nav id="crumbs" class="crumbs" aria-label="Selected folder"></nav>
       <div class="tabs" role="tablist">
         <button role="tab" data-tab="treemap" aria-selected="true">Treemap</button>
+        <button role="tab" data-tab="rings" aria-selected="false">Rings</button>
         <button role="tab" data-tab="strata" aria-selected="false">Strata</button>
         <button role="tab" data-tab="ext" aria-selected="false">File types</button>
         <button role="tab" data-tab="top" aria-selected="false">Largest files</button>
@@ -56,6 +57,10 @@
       <div id="tab-treemap" class="tab treemap-wrap">
         <canvas id="treemap"></canvas>
         <div id="tip" class="tip" hidden></div>
+      </div>
+      <div id="tab-rings" class="tab treemap-wrap" hidden>
+        <canvas id="rings" aria-label="Ring chart: the folder in the centre, each ring one level deeper"></canvas>
+        <div id="ring-tip" class="tip" hidden></div>
       </div>
       <div id="tab-strata" class="tab strata-wrap" hidden>
         <div class="strata-bar">

@@ -13,6 +13,8 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
   recent) files take. Age is the later of
   access and change time, so it is only as fresh as the mount's `atime` setting allows.
 - Squarified treemap (click to drill down, Backspace to go up), file-type breakdown, largest files.
+- Ring chart (sunburst): the folder in the centre and four levels around it, each segment's angle
+  its share of its parent. Click a segment to centre it, click the centre to go up.
 - A single self-contained binary: the UI is compiled in.
 
 ![Folder tree and treemap](docs/screenshots/treemap.png)

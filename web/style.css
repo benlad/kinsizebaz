@@ -134,7 +134,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .tab { flex: 1; min-height: 0; overflow: auto; }
 .treemap-wrap { position: relative; overflow: hidden; padding: 8px; }
-#treemap { display: block; cursor: pointer; }
+#treemap, #rings { display: block; cursor: pointer; }
 .tip {
   position: absolute; pointer-events: none; background: rgba(20, 24, 30, .92); color: #fff;
   padding: 6px 8px; border-radius: 5px; font-size: 12px; max-width: 360px; word-break: break-all; z-index: 5;

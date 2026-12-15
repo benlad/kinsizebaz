@@ -332,8 +332,10 @@ function clearResults(message) {
   $('#ext-table').textContent = '';
   $('#top-table').textContent = '';
   tmData = null;
+  rgData = null;
   showStrata(null, '', message);
   drawTreemap();
+  drawRings();
   loadedId = null;
   selected = '';
   liveData = null;
@@ -485,7 +487,9 @@ function renderLive() {
   const focus = liveFind(liveFocus) || liveData;
   renderCrumbs(focus, liveFocus, (rel) => { liveFocus = rel; renderLive(); });
   tmData = { data: { ...focus, name: liveFocus ? focus.name : rootName }, rel: liveFocus, live: true };
+  rgData = tmData;
   if (activeTab === 'treemap') drawTreemap();
+  if (activeTab === 'rings') drawRings();
   showStrata(null, '', 'Available when the scan finishes.');
   for (const id of ['#ext-table', '#top-table']) {
     const t = $(id);
@@ -721,7 +725,7 @@ for (const btn of document.querySelectorAll('.tabs button')) {
     activeTab = btn.dataset.tab;
     saveView({ tab: activeTab });
     for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b === btn));
-    for (const t of ['treemap', 'strata', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
+    for (const t of ['treemap', 'rings', 'strata', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
     if (liveData) renderLive();
     else if (loadedId != null) renderDetail();
   });
@@ -750,6 +754,12 @@ async function renderDetail() {
       renderCrumbs(data);
       tmData = { data, rel };
       drawTreemap();
+    } else if (activeTab === 'rings') {
+      const data = await api(nodeUrl(rel, `&depth=${RING_LEVELS}&limit=300&min_frac=0.002`));
+      if (token !== detailToken) return;
+      renderCrumbs(data);
+      rgData = { data, rel };
+      drawRings();
     } else if (activeTab === 'ext') {
       const [info, list] = await Promise.all([
         api(nodeUrl(rel, '&depth=0')),
@@ -852,19 +862,24 @@ function tileColor(hue, depth, dark, kind) {
   return `hsl(${hue} ${dark ? 42 : 58}% ${dark ? 36 + depth * 5 : 70 - depth * 5}%)`;
 }
 
+const textColor = (dark, muted) => (dark ? (muted ? 'rgba(255,255,255,.72)' : '#fff') : (muted ? 'rgba(0,0,0,.6)' : '#111'));
+
+/** `text` cut with an ellipsis to fit `maxW` in the current font, or null if fewer than `minChars` fit. */
+function fitText(ctx, text, maxW, minChars = 1) {
+  if (ctx.measureText(text).width <= maxW) return text;
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (ctx.measureText(`${text.slice(0, mid)}…`).width <= maxW) lo = mid; else hi = mid - 1;
+  }
+  return lo >= minChars ? `${text.slice(0, lo)}…` : null;
+}
+
 function label(ctx, text, x, y, maxW, dark, bold, muted) {
   ctx.font = `${bold ? '600 ' : ''}12px system-ui, sans-serif`;
-  ctx.fillStyle = dark ? (muted ? 'rgba(255,255,255,.72)' : '#fff') : (muted ? 'rgba(0,0,0,.6)' : '#111');
-  if (ctx.measureText(text).width > maxW) {
-    let lo = 0, hi = text.length;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (ctx.measureText(`${text.slice(0, mid)}…`).width <= maxW) lo = mid; else hi = mid - 1;
-    }
-    if (lo === 0) return;
-    text = `${text.slice(0, lo)}…`;
-  }
-  ctx.fillText(text, x, y);
+  ctx.fillStyle = textColor(dark, muted);
+  const t = fitText(ctx, text, maxW);
+  if (t) ctx.fillText(t, x, y);
 }
 
 function drawLevel(ctx, node, rel, x, y, w, h, depth, hue, dark) {
@@ -971,15 +986,20 @@ canvas.addEventListener('mousemove', (e) => {
   const total = tmData ? tmData.data.size : 0;
   tip.append(el('div', null, `${fmtSize(h.node.size)} · ${pct(h.node.size, total).toFixed(1)}%`));
   if (h.node.dir) tip.append(el('div', null, `${fmtNum(h.node.files)} files`));
-  tip.hidden = false;
-  const wr = canvas.parentElement.getBoundingClientRect();
+  placeTip(tip, e);
+});
+
+/** Show a tooltip next to the pointer, kept inside its (positioned) parent. */
+function placeTip(t, e) {
+  t.hidden = false;
+  const wr = t.parentElement.getBoundingClientRect();
   let left = e.clientX - wr.left + 14;
   let top = e.clientY - wr.top + 14;
-  if (left + tip.offsetWidth > wr.width) left = e.clientX - wr.left - tip.offsetWidth - 10;
-  if (top + tip.offsetHeight > wr.height) top = e.clientY - wr.top - tip.offsetHeight - 10;
-  tip.style.left = `${Math.max(0, left)}px`;
-  tip.style.top = `${Math.max(0, top)}px`;
-});
+  if (left + t.offsetWidth > wr.width) left = e.clientX - wr.left - t.offsetWidth - 10;
+  if (top + t.offsetHeight > wr.height) top = e.clientY - wr.top - t.offsetHeight - 10;
+  t.style.left = `${Math.max(0, left)}px`;
+  t.style.top = `${Math.max(0, top)}px`;
+}
 canvas.addEventListener('mouseleave', () => { tip.hidden = true; mouseAt = null; showHover(null); });
 canvas.addEventListener('click', (e) => {
   const h = hitAt(e);
@@ -993,6 +1013,253 @@ canvas.addEventListener('click', (e) => {
 });
 
 new ResizeObserver(() => requestAnimationFrame(drawTreemap)).observe(canvas.parentElement);
+
+// ---------- rings ----------
+// A sunburst: the folder in the centre, each ring one level deeper, each segment's angle its
+// share of its parent. Click a folder to centre it, click the centre to go up.
+const rgCanvas = $('#rings');
+const rgTip = $('#ring-tip');
+const RING_LEVELS = 4; // the most /api/node returns
+const TAU = Math.PI * 2;
+const MIN_ANGLE = 0.004; // radians (~0.25°); thinner segments are left out
+let rgData = null; // { data, rel, live }
+let rgSegs = []; // laid-out segments, for drawing and hit testing
+let rgGeo = null; // { W, H, cx, cy, r0, center }
+let rgHover = null;
+let rgMouse = null; // last pointer position over the canvas, to restore the highlight after a redraw
+
+/** Children in ring order: largest first, then the grey "files here" and "smaller items" parts. */
+function ringItems(node) {
+  const list = (node.children || []).filter((c) => c.size > 0).map((c) => ({ node: c }));
+  list.sort((a, b) => b.node.size - a.node.size);
+  if (node.loose > 0) list.push({ other: true, node: { name: 'Files in this folder', size: node.loose } });
+  if (node.more_size > 0) list.push({ other: true, node: { name: `${fmtNum(node.more)} smaller items`, size: node.more_size } });
+  return list;
+}
+
+/** Angles run clockwise from 12 o'clock, in [0, TAU). */
+function ringLayout(node, rel, a0, span, depth, hue) {
+  if (depth > RING_LEVELS || !node.size) return;
+  const r1 = rgGeo.r0 + (depth - 1) * rgGeo.w;
+  let a = a0;
+  ringItems(node).forEach((it, i) => {
+    const c = it.node;
+    const s = (span * c.size) / node.size;
+    const start = a;
+    a += s;
+    if (s < MIN_ANGLE) return;
+    const crel = it.other ? rel : join(rel, c.name);
+    const hh = depth === 1 ? (i * 137.508 + 210) % 360 : hue;
+    // A folder whose contents are not drawn gets a mark on the outside, as in the levels it hides.
+    const cut = !it.other && c.dir && c.count > 0 && !(c.children && c.children.length) && !(c.more_size > 0);
+    rgSegs.push({ a0: start, a1: start + s, r1, r2: r1 + rgGeo.w, node: c, rel: crel, other: !!it.other, depth, hue: hh, cut });
+    if (!it.other && c.children) ringLayout(c, crel, start, s, depth + 1, hh);
+  });
+}
+
+function ringColor(seg, dark) {
+  if (seg.other) return tileColor(0, 0, dark, 'other');
+  const d = seg.depth - 1;
+  const sat = seg.node.dir ? (dark ? 42 : 58) : (dark ? 22 : 30); // files are greyer than folders
+  return `hsl(${seg.hue} ${sat}% ${dark ? 36 + d * 6 : 68 - d * 6}%)`;
+}
+
+function arcPath(ctx, r1, r2, a0, a1) {
+  const { cx, cy } = rgGeo;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r2, a0 - Math.PI / 2, a1 - Math.PI / 2);
+  ctx.arc(cx, cy, r1, a1 - Math.PI / 2, a0 - Math.PI / 2, true);
+  ctx.closePath();
+}
+
+/** The name along the ring if the arc has room for it, else along the radius. */
+function ringLabel(ctx, seg, dark) {
+  const span = seg.a1 - seg.a0;
+  const th = seg.r2 - seg.r1;
+  const rm = (seg.r1 + seg.r2) / 2;
+  const mid = (seg.a0 + seg.a1) / 2 - Math.PI / 2; // canvas angle
+  ctx.font = '12px system-ui, sans-serif';
+  // Straight text drifts out of a curved ring: keep its ends within the ring.
+  const reach = rm + th / 2 - 6;
+  const along = Math.min(span * rm - 10, 2 * Math.sqrt(Math.max(0, reach * reach - rm * rm)));
+  let text = th >= 18 && along >= 30 ? fitText(ctx, seg.node.name, along, 3) : null;
+  let rot;
+  let sizeText = null;
+  if (text) {
+    rot = Math.sin(mid) > 0 ? mid - Math.PI / 2 : mid + Math.PI / 2;
+    const size = fmtSize(seg.node.size);
+    if (th >= 36 && ctx.measureText(size).width <= along) sizeText = size;
+  } else if (span * rm >= 15) {
+    text = fitText(ctx, seg.node.name, th - 10, 3);
+    rot = Math.cos(mid) < 0 ? mid + Math.PI : mid;
+  }
+  if (!text) return;
+  ctx.save();
+  ctx.translate(rgGeo.cx + rm * Math.cos(mid), rgGeo.cy + rm * Math.sin(mid));
+  ctx.rotate(rot);
+  ctx.fillStyle = textColor(dark);
+  ctx.fillText(text, 0, sizeText ? -7 : 0);
+  if (sizeText) {
+    ctx.fillStyle = textColor(dark, true);
+    ctx.fillText(sizeText, 0, 8);
+  }
+  ctx.restore();
+}
+
+function drawRings() {
+  const wrap = rgCanvas.parentElement;
+  const W = wrap.clientWidth - 16;
+  const H = wrap.clientHeight - 16;
+  if (W <= 0 || H <= 0) return;
+  rgSegs = [];
+  rgGeo = null;
+  rgHover = null;
+  const R = Math.min(W, H) / 2 - 8; // room for the marks outside the last ring
+  if (rgData && rgData.data.dir && rgData.data.size && R > 40) {
+    const r0 = Math.max(36, R * 0.2);
+    rgGeo = { W, H, cx: W / 2, cy: H / 2, r0, w: (R - r0) / RING_LEVELS };
+    rgGeo.center = { center: true, node: rgData.data, rel: rgData.rel };
+    ringLayout(rgData.data, rgData.rel, 0, TAU, 1, 0);
+  }
+  paintRings();
+  if (rgMouse) ringPointer(rgMouse);
+}
+
+function paintRings() {
+  const W = rgCanvas.parentElement.clientWidth - 16;
+  const H = rgCanvas.parentElement.clientHeight - 16;
+  if (W <= 0 || H <= 0) return;
+  const dpr = window.devicePixelRatio || 1;
+  if (rgCanvas.width !== Math.round(W * dpr) || rgCanvas.height !== Math.round(H * dpr)) {
+    rgCanvas.width = Math.round(W * dpr);
+    rgCanvas.height = Math.round(H * dpr);
+    rgCanvas.style.width = `${W}px`;
+    rgCanvas.style.height = `${H}px`;
+  }
+  const ctx = rgCanvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (!rgData) return;
+  const dark = isDark();
+  if (!rgGeo) {
+    ctx.textBaseline = 'top';
+    const { data } = rgData;
+    const msg = !data.dir ? `${data.name}  ${fmtSize(data.size)}` : data.size ? '' : 'This folder is empty.';
+    if (msg) label(ctx, msg, 6, 6, W - 12, dark, false, true);
+    return;
+  }
+  const { cx, cy, r0 } = rgGeo;
+  const gap = dark ? '#1c2027' : '#ffffff';
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = gap;
+  for (const s of rgSegs) {
+    arcPath(ctx, s.r1, s.r2, s.a0, s.a1);
+    ctx.fillStyle = ringColor(s, dark);
+    ctx.fill();
+    ctx.stroke();
+  }
+  // Folders with more inside than is drawn: a short mark outside, apart from its neighbours'.
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = dark ? 'rgba(255,255,255,.45)' : 'rgba(0,0,0,.4)';
+  for (const s of rgSegs) {
+    const r = s.r2 + 4;
+    const inset = 2 / r;
+    if (!s.cut || (s.a1 - s.a0 - 2 * inset) * r < 3) continue;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, s.a0 + inset - Math.PI / 2, s.a1 - inset - Math.PI / 2);
+    ctx.stroke();
+  }
+  // Centre: the folder itself.
+  ctx.beginPath();
+  ctx.arc(cx, cy, r0 - 2, 0, TAU);
+  ctx.fillStyle = rgHover && rgHover.center && rgData.rel ? (dark ? '#2c323c' : '#e3e6eb') : (dark ? '#242a33' : '#f0f3f7');
+  ctx.fill();
+  if (rgHover && !rgHover.center) {
+    arcPath(ctx, rgHover.r1, rgHover.r2, rgHover.a0, rgHover.a1);
+    ctx.fillStyle = dark ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.35)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = textColor(dark);
+    ctx.stroke();
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const s of rgSegs) if (!s.other) ringLabel(ctx, s, dark);
+  const name = rgData.rel ? rgData.data.name : rootName || rgData.data.name;
+  ctx.font = '600 12px system-ui, sans-serif';
+  ctx.fillStyle = textColor(dark);
+  const t = fitText(ctx, name, r0 * 1.7);
+  if (t) ctx.fillText(t, cx, cy - 8);
+  ctx.font = '12px system-ui, sans-serif';
+  ctx.fillStyle = textColor(dark, true);
+  ctx.fillText(fmtSize(rgData.data.size), cx, cy + 9);
+  ctx.textAlign = 'start';
+}
+
+function ringHit(e) {
+  if (!rgGeo) return null;
+  const r = rgCanvas.getBoundingClientRect();
+  const x = e.clientX - r.left - rgGeo.cx;
+  const y = e.clientY - r.top - rgGeo.cy;
+  const d = Math.hypot(x, y);
+  if (d < rgGeo.r0) return rgGeo.center;
+  let a = Math.atan2(y, x) + Math.PI / 2;
+  if (a < 0) a += TAU;
+  return rgSegs.find((s) => d >= s.r1 && d < s.r2 && a >= s.a0 && a < s.a1) || null;
+}
+
+function ringPointer(e) {
+  const h = ringHit(e);
+  if (h !== rgHover) { rgHover = h; paintRings(); }
+  if (!h) { rgTip.hidden = true; return; }
+  rgTip.textContent = '';
+  const total = rgData.data.size;
+  if (h.center) {
+    rgTip.append(el('div', null, h.rel || rootName || h.node.name));
+    rgTip.append(el('div', null, `${fmtSize(h.node.size)} · ${fmtNum(h.node.files)} files`));
+    if (h.rel) rgTip.append(el('div', null, 'Click to go up'));
+  } else {
+    rgTip.append(el('div', null, h.other ? h.node.name : h.rel));
+    rgTip.append(el('div', null, `${fmtSize(h.node.size)} · ${pct(h.node.size, total).toFixed(1)}%`));
+    if (h.node.dir) rgTip.append(el('div', null, `${fmtNum(h.node.files)} files`));
+  }
+  placeTip(rgTip, e);
+}
+
+/** Centre the ring chart on `rel`: in the live view as its focus, otherwise as the selection. */
+function ringGo(rel) {
+  rgTip.hidden = true;
+  if (rgData.live) {
+    if (rel !== liveFocus) { liveFocus = rel; renderLive(); }
+  } else if (rel !== selected) {
+    select(rel);
+  }
+}
+
+rgCanvas.addEventListener('mousemove', (e) => {
+  rgMouse = { clientX: e.clientX, clientY: e.clientY };
+  ringPointer(e);
+});
+rgCanvas.addEventListener('mouseleave', () => {
+  rgTip.hidden = true;
+  rgMouse = null;
+  if (rgHover) { rgHover = null; paintRings(); }
+});
+rgCanvas.addEventListener('click', (e) => {
+  const h = ringHit(e);
+  if (!h || h.other) return;
+  if (h.center) { if (h.rel) ringGo(parentOf(h.rel)); return; }
+  ringGo(h.node.dir || rgData.live ? h.rel : parentOf(h.rel));
+});
+rgCanvas.addEventListener('contextmenu', (e) => {
+  const h = ringHit(e);
+  if (!h || !rootName) return;
+  e.preventDefault();
+  rgTip.hidden = true;
+  openMenu(e.clientX, e.clientY, absPath(h.other || h.center || h.node.dir ? h.rel : parentOf(h.rel)));
+});
+
+new ResizeObserver(() => requestAnimationFrame(drawRings)).observe(rgCanvas.parentElement);
 
 // ---------- strata ----------
 // Folders as hills (width = size), file age as layers: recently used at the surface, data
@@ -1388,6 +1655,7 @@ function applyTheme() {
   if (changed) {
     // Canvases pick their colours when drawn.
     drawTreemap();
+    drawRings();
     renderStrataLegend();
     drawStrata();
   }
