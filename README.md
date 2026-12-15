@@ -28,6 +28,10 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 
 ![Strata view: file age as layers](docs/screenshots/strata.png)
 
+![Changes since an earlier scan, and the Change column in the folder tree](docs/screenshots/changes.png)
+
+![History: a folder's size over time, stacked by its largest subfolders](docs/screenshots/history.png)
+
 <details>
 <summary>More screenshots</summary>
 
