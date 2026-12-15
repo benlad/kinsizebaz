@@ -1,0 +1,88 @@
+#[cfg(not(target_os = "linux"))]
+compile_error!("KinSizeBaz is a Linux application (it relies on st_blocks, inodes and /proc/self/mountinfo).");
+
+mod scanner;
+mod web;
+
+use clap::Parser;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// KinSizeBaz: a disk space analyzer with a web UI.
+#[derive(Parser, Clone, Debug)]
+#[command(version, about)]
+pub struct Args {
+    /// Address to listen on.
+    #[arg(long, env = "KSB_BIND", default_value = "127.0.0.1:8080")]
+    pub bind: SocketAddr,
+
+    /// Comma-separated directories that may be scanned. Empty means any directory.
+    #[arg(long, env = "KSB_ROOTS", value_delimiter = ',')]
+    pub roots: Vec<PathBuf>,
+
+    /// Comma-separated directories to skip. Pseudo filesystems (/proc, /sys, ...) are always skipped.
+    #[arg(long, env = "KSB_EXCLUDE", value_delimiter = ',')]
+    pub exclude: Vec<PathBuf>,
+
+    /// Do not cross into other filesystems.
+    #[arg(long, env = "KSB_ONE_FILE_SYSTEM")]
+    pub one_file_system: bool,
+
+    /// Start scanning this directory at startup.
+    #[arg(long, env = "KSB_SCAN")]
+    pub scan: Option<PathBuf>,
+}
+
+impl Args {
+    pub fn scan_options(&self) -> scanner::ScanOptions {
+        scanner::ScanOptions {
+            one_file_system: self.one_file_system,
+            exclude: self.exclude.iter().filter(|p| !p.as_os_str().is_empty()).cloned().collect(),
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let args = Args::parse();
+    let state = Arc::new(web::AppState::new(args.clone()));
+
+    if let Some(path) = &args.scan {
+        if let Err(e) = web::begin_scan(&state, path.clone()) {
+            eprintln!("Could not start scan of {}: {}", path.display(), e.1);
+        }
+    }
+
+    let listener = match tokio::net::TcpListener::bind(args.bind).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Could not listen on {}: {e}", args.bind);
+            std::process::exit(1);
+        }
+    };
+    println!("KinSizeBaz listening on http://{}", args.bind);
+
+    axum::serve(listener, web::router(state.clone()))
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("server error");
+
+    state.cancel_scan();
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    // `docker stop` sends SIGTERM.
+    let term = async {
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            s.recv().await;
+        }
+    };
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term => {},
+    }
+}

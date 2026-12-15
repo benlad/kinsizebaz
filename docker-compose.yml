@@ -1,0 +1,13 @@
+services:
+  kinsizebaz:
+    build: .
+    image: kinsizebaz
+    ports:
+      # Bound to localhost only: the UI shows file names from the whole host.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - /:/host:ro
+    # environment:
+    #   KSB_SCAN: /host          # scan on startup
+    #   KSB_ONE_FILE_SYSTEM: "true"
+    restart: unless-stopped

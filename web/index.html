@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KinSizeBaz</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">KinSizeBaz</div>
+    <form id="scan-form" class="scan-form">
+      <input id="path" list="roots" placeholder="Folder to scan, e.g. /home" autocomplete="off" spellcheck="false" aria-label="Folder to scan">
+      <datalist id="roots"></datalist>
+      <button id="scan-btn" type="submit" class="primary">Scan</button>
+      <button id="cancel-btn" type="button" hidden>Cancel</button>
+    </form>
+    <div id="status" class="status" aria-live="polite"></div>
+  </header>
+
+  <main>
+    <section class="pane tree-pane">
+      <div class="row head">
+        <div>Name</div><div class="num">Size</div><div>% of parent</div>
+        <div class="num c-alloc">On disk</div><div class="num">Files</div><div class="num">Folders</div><div>Modified</div>
+      </div>
+      <div id="tree" role="tree"></div>
+      <div id="empty" class="empty">Choose a folder and press <b>Scan</b>.</div>
+    </section>
+
+    <section class="pane detail-pane">
+      <nav id="crumbs" class="crumbs" aria-label="Selected folder"></nav>
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="treemap" aria-selected="true">Treemap</button>
+        <button role="tab" data-tab="ext" aria-selected="false">File types</button>
+        <button role="tab" data-tab="top" aria-selected="false">Largest files</button>
+      </div>
+      <div id="tab-treemap" class="tab treemap-wrap">
+        <canvas id="treemap"></canvas>
+        <div id="tip" class="tip" hidden></div>
+      </div>
+      <div id="tab-ext" class="tab" hidden><table id="ext-table" class="list"></table></div>
+      <div id="tab-top" class="tab" hidden><table id="top-table" class="list"></table></div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

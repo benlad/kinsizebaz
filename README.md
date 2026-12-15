@@ -1,0 +1,54 @@
+# KinSizeBaz
+
+A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with a web UI.
+
+- Parallel scanner (rayon). Symlinks are not followed and hard links are counted once.
+- Pseudo filesystems (proc, sysfs, cgroup, ...) are found in `/proc/self/mountinfo` and skipped.
+- Expandable folder tree with size, % of parent, size on disk, file and folder counts, newest modification.
+- Squarified treemap (click to drill down, Backspace to go up), file-type breakdown, largest files.
+- A single self-contained binary: the UI is compiled in.
+
+## Run locally
+
+```sh
+cargo run --release
+# open http://127.0.0.1:8080
+```
+
+Linux only: the build fails on other platforms by design.
+
+## Options
+
+| Flag | Env | Default | Meaning |
+|---|---|---|---|
+| `--bind` | `KSB_BIND` | `127.0.0.1:8080` | Listen address |
+| `--roots` | `KSB_ROOTS` | (any) | Comma-separated folders that may be scanned |
+| `--exclude` | `KSB_EXCLUDE` | | Extra folders to skip |
+| `--one-file-system` | `KSB_ONE_FILE_SYSTEM` | off | Don't cross mount points |
+| `--scan` | `KSB_SCAN` | | Folder to scan at startup |
+
+The UI can list every file name the server can read, so keep it on localhost
+or set `--roots` when exposing it.
+
+## Docker
+
+```sh
+docker compose up -d --build
+# open http://127.0.0.1:8080 and scan /host
+```
+
+The host's `/` is mounted read-only at `/host`; only `/host` may be scanned.
+
+## API
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/config` | Suggested roots, platform capabilities |
+| POST | `/api/scan` `{"path": "..."}` | Start a scan (replaces the current one) |
+| POST | `/api/scan/cancel` | Cancel; partial results are kept |
+| GET | `/api/status` | Progress counters and state |
+| GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0` | Subtree, children sorted by size |
+| GET | `/api/top?path=&limit=100` | Largest files |
+| GET | `/api/extensions?path=&limit=100` | Size per file extension |
+
+`path` is relative to the scanned root, `/`-separated.
