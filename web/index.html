@@ -12,6 +12,7 @@
     <form id="scan-form" class="scan-form">
       <input id="path" list="roots" placeholder="Folder to scan, e.g. /home" autocomplete="off" spellcheck="false" aria-label="Folder to scan">
       <datalist id="roots"></datalist>
+      <button id="browse-btn" type="button">Browse…</button>
       <button id="scan-btn" type="submit" class="primary">Scan</button>
       <button id="cancel-btn" type="button" hidden>Cancel</button>
     </form>
@@ -43,6 +44,16 @@
       <div id="tab-top" class="tab" hidden><table id="top-table" class="list"></table></div>
     </section>
   </main>
+
+  <dialog id="picker" class="picker" aria-labelledby="picker-title">
+    <div class="picker-head" id="picker-title">Choose a folder to scan</div>
+    <div id="picker-tree" class="picker-tree" role="tree"></div>
+    <div class="picker-foot">
+      <span id="picker-path" class="picker-path"></span>
+      <button id="picker-cancel" type="button">Cancel</button>
+      <button id="picker-ok" type="button" class="primary" disabled>Scan</button>
+    </div>
+  </dialog>
 
   <script src="/app.js"></script>
 </body>

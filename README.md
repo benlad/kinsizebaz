@@ -5,6 +5,8 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 - Parallel scanner (rayon). Symlinks are not followed and hard links are counted once.
 - Pseudo filesystems (proc, sysfs, cgroup, ...) are found in `/proc/self/mountinfo` and skipped.
 - Expandable folder tree with size, % of parent, size on disk, file and folder counts, newest modification.
+- Browse for the folder to scan in a lazily loaded folder tree.
+- Live view while scanning: folder totals and treemap grow as the scan runs.
 - Squarified treemap (click to drill down, Backspace to go up), file-type breakdown, largest files.
 - A single self-contained binary: the UI is compiled in.
 
@@ -47,6 +49,8 @@ The host's `/` is mounted read-only at `/host`; only `/host` may be scanned.
 | POST | `/api/scan` `{"path": "..."}` | Start a scan (replaces the current one) |
 | POST | `/api/scan/cancel` | Cancel; partial results are kept |
 | GET | `/api/status` | Progress counters and state |
+| GET | `/api/browse?path=/abs/dir` | Subfolders of a folder, for the folder picker (no path: starting points) |
+| GET | `/api/live?path=&depth=2&limit=200` | Folder totals so far while a scan runs (top 3 levels, folders only) |
 | GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0` | Subtree, children sorted by size |
 | GET | `/api/top?path=&limit=100` | Largest files |
 | GET | `/api/extensions?path=&limit=100` | Size per file extension |

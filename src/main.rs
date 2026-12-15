@@ -1,6 +1,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("KinSizeBaz is a Linux application (it relies on st_blocks, inodes and /proc/self/mountinfo).");
 
+mod schedule;
 mod scanner;
 mod web;
 
@@ -32,6 +33,11 @@ pub struct Args {
     /// Start scanning this directory at startup.
     #[arg(long, env = "KSB_SCAN")]
     pub scan: Option<PathBuf>,
+
+    /// Rescan the last scanned folder on a schedule: a daily local time such as 03:00,
+    /// or an interval after the previous scan finished, such as 30m, 6h or 1d.
+    #[arg(long, env = "KSB_RESCAN", value_parser = schedule::parse)]
+    pub rescan: Option<schedule::Schedule>,
 }
 
 impl Args {
@@ -49,7 +55,7 @@ async fn main() {
     let state = Arc::new(web::AppState::new(args.clone()));
 
     if let Some(path) = &args.scan {
-        if let Err(e) = web::begin_scan(&state, path.clone()) {
+        if let Err(e) = web::begin_scan(&state, path.clone(), false) {
             eprintln!("Could not start scan of {}: {}", path.display(), e.1);
         }
     }
@@ -62,6 +68,10 @@ async fn main() {
         }
     };
     println!("KinSizeBaz listening on http://{}", args.bind);
+    if let Some(schedule) = args.rescan {
+        println!("Rescanning the last scanned folder {schedule}");
+        tokio::spawn(schedule::run(state.clone(), schedule));
+    }
 
     axum::serve(listener, web::router(state.clone()))
         .with_graceful_shutdown(shutdown_signal())

@@ -17,6 +17,15 @@ function fmtSize(b) {
 }
 const fmtNum = (n) => n.toLocaleString();
 const fmtDate = (s) => (s ? new Date(s * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
+/** A short time: "14:05" today, "Tue 03:00" within a week, else a date. */
+function fmtWhen(secs) {
+  const d = new Date(secs * 1000);
+  const now = new Date();
+  const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return time;
+  if (Math.abs(d - now) < 6 * 86400e3) return `${d.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
+  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
 const pct = (part, whole) => (whole > 0 ? (part / whole) * 100 : 0);
 const join = (base, name) => (base ? `${base}/${name}` : name);
 const parentOf = (rel) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
@@ -84,24 +93,45 @@ let pollTimer = null;
 let activeTab = 'treemap';
 let detailToken = 0;
 
+// Live view while a scan runs: folder totals so far, drawn from /api/live.
+let liveData = null; // last /api/live tree
+let liveFocus = ''; // folder shown in the treemap
+const liveOpen = new Set(['']); // expanded folders in the live tree
+let liveBusy = false;
+
 // ---------- status & scanning ----------
+/** A scheduled rescan that keeps the previous results on screen until it is done. */
+const showingPrevious = (s) => s.scheduled && s.has_results;
+
 function renderStatus(s) {
   statusEl.textContent = '';
-  statusEl.title = '';
   const secs = `${(s.elapsed_ms / 1000).toFixed(1)} s`;
+  const counts = `${fmtNum(s.files)} files · ${fmtNum(s.dirs)} folders · ${fmtSize(s.bytes)}`;
+  const resultsFrom = s.results_at ? ` · showing results from ${fmtWhen(s.results_at)}` : '';
+  const tips = [];
   if (s.state === 'running') {
-    statusEl.textContent = `Scanning… ${fmtNum(s.files)} files · ${fmtNum(s.dirs)} folders · ${fmtSize(s.bytes)} · ${secs}`;
+    statusEl.textContent = `${s.scheduled ? 'Rescanning' : 'Scanning'}… ${counts} · ${secs}`;
+    if (showingPrevious(s)) statusEl.append(el('span', 'muted', resultsFrom));
     if (s.current) {
       statusEl.append(el('span', 'muted', ` — ${s.current}`));
-      statusEl.title = s.current;
+      tips.push(s.current);
     }
+  } else if (s.state === 'cancelled' && showingPrevious(s)) {
+    statusEl.append(el('span', 'err', 'Rescan cancelled'), el('span', 'muted', resultsFrom));
   } else if (s.state === 'done' || s.state === 'cancelled') {
     const prefix = s.state === 'cancelled' ? 'Cancelled, partial results: ' : '';
-    statusEl.textContent = `${prefix}${fmtNum(s.files)} files · ${fmtNum(s.dirs)} folders · ${fmtSize(s.bytes)} in ${secs}`;
+    statusEl.textContent = `${prefix}${counts} in ${secs}`;
     if (s.errors) statusEl.append(el('span', 'err', ` · ${fmtNum(s.errors)} unreadable`));
+    if (s.results_at) statusEl.append(el('span', 'muted', ` · scanned ${fmtWhen(s.results_at)}`));
   } else if (s.state === 'failed') {
-    statusEl.append(el('span', 'err', `Scan failed: ${s.error}`));
+    statusEl.append(el('span', 'err', `${s.scheduled ? 'Rescan' : 'Scan'} failed: ${s.error}`));
+    if (s.has_results) statusEl.append(el('span', 'muted', resultsFrom));
   }
+  if (s.next_rescan && s.state !== 'running') {
+    statusEl.append(el('span', 'muted', ` · next rescan ${fmtWhen(s.next_rescan)}`));
+  }
+  if (s.rescan) tips.push(`Rescans ${s.rescan}`);
+  statusEl.title = tips.join('\n');
   cancelBtn.hidden = s.state !== 'running';
 }
 
@@ -116,11 +146,33 @@ async function poll() {
   }
   renderStatus(s);
   if (s.state === 'running') {
-    pollTimer = setTimeout(poll, 500);
-  } else if ((s.state === 'done' || s.state === 'cancelled') && loadedId !== s.id) {
-    loadedId = s.id;
-    rootName = s.root;
-    await loadTree();
+    if (showingPrevious(s)) {
+      // Keep the previous results; load them if this page has none yet.
+      if (loadedId == null && !liveData) await showResults('prev', s.root);
+    } else {
+      rootName = s.root;
+      refreshLive();
+    }
+    pollTimer = setTimeout(poll, 700);
+    return;
+  }
+  if (s.has_results && loadedId !== s.id) await showResults(s.id, s.root);
+  // Keep polling slowly so scheduled rescans show up.
+  pollTimer = setTimeout(poll, 10000);
+}
+
+/** Load the results tree, keeping the folder that was selected (or focused in the live view). */
+async function showResults(id, root) {
+  const keep = liveData ? liveFocus : (loadedId != null && rootName === root ? selected : '');
+  loadedId = id;
+  rootName = root;
+  liveData = null;
+  await loadTree();
+  if (keep) {
+    try {
+      await api(nodeUrl(keep, '&depth=0'));
+      await select(keep);
+    } catch { /* gone in the new results */ }
   }
 }
 
@@ -136,15 +188,18 @@ function clearResults(message) {
   drawTreemap();
   loadedId = null;
   selected = '';
+  liveData = null;
+  liveFocus = '';
+  liveOpen.clear();
+  liveOpen.add('');
 }
 
-$('#scan-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
+async function startScan(path) {
   try {
     await api('/api/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: pathInput.value }),
+      body: JSON.stringify({ path }),
     });
     clearResults('Scanning…');
     poll();
@@ -152,9 +207,133 @@ $('#scan-form').addEventListener('submit', async (e) => {
     statusEl.textContent = '';
     statusEl.append(el('span', 'err', err.message));
   }
+}
+
+$('#scan-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  startScan(pathInput.value);
 });
 
 cancelBtn.addEventListener('click', () => api('/api/scan/cancel', { method: 'POST' }).then(poll));
+
+// ---------- live view ----------
+/** The live node at `rel`, or null if it is not in the data we have. */
+function liveFind(rel) {
+  let n = liveData;
+  if (rel) for (const part of rel.split('/')) {
+    n = n && (n.children || []).find((c) => c.name === part);
+  }
+  return n || null;
+}
+
+/** Live nodes list folders only: `loose` is the size of files lying directly in the folder. */
+function annotateLoose(n) {
+  if (n.children) {
+    n.loose = Math.max(0, n.size - n.children.reduce((t, c) => t + c.size, 0) - (n.more_size || 0));
+    n.children.forEach(annotateLoose);
+  }
+  return n;
+}
+
+async function refreshLive() {
+  if (liveBusy) return;
+  liveBusy = true;
+  try {
+    const r = await api('/api/live?depth=3&limit=200');
+    if (r.state !== 'running' && r.state !== 'idle') return; // final results are on their way
+    liveData = annotateLoose(r.tree);
+    if (!liveFind(liveFocus)) liveFocus = '';
+    renderLive();
+  } catch (e) {
+    console.error(e);
+  } finally {
+    liveBusy = false;
+  }
+}
+
+function liveRow(node, rel, depth, parentSize, out) {
+  const row = el('div', 'row live');
+  row.setAttribute('role', 'treeitem');
+  if (rel === liveFocus) row.classList.add('selected');
+  const name = el('div', 'name');
+  name.style.paddingLeft = `${depth * 16}px`;
+  const open = liveOpen.has(rel);
+  const expandable = (node.children && node.children.length > 0) || node.more > 0;
+  const chev = el('button', expandable ? `chev${open ? ' open' : ''}` : 'chev none');
+  chev.type = 'button';
+  chev.tabIndex = -1;
+  chev.setAttribute('aria-label', open ? 'Collapse' : 'Expand');
+  chev.append(chevronIcon());
+  const label = el('span', 'label', node.name);
+  label.title = node.name;
+  name.append(chev, folderIcon(), label);
+  const state = el('div', 'muted');
+  if (node.done) state.append(el('span', 'done', '✓ done'));
+  else state.append(el('span', 'spin'), ' scanning');
+  row.append(
+    name,
+    el('div', 'num', fmtSize(node.size)),
+    pctCell(node.size, parentSize),
+    el('div', 'num muted c-alloc', fmtSize(node.alloc)),
+    el('div', 'num muted', fmtNum(node.files)),
+    el('div', 'num muted', fmtNum(node.dirs)),
+    state,
+  );
+  const toggleOpen = () => {
+    if (open) liveOpen.delete(rel); else liveOpen.add(rel);
+    renderLive();
+  };
+  row.addEventListener('click', () => { liveFocus = rel; renderLive(); });
+  row.addEventListener('dblclick', toggleOpen);
+  chev.addEventListener('click', (e) => { e.stopPropagation(); toggleOpen(); });
+  out.append(row);
+
+  if (open && node.children) {
+    const items = node.children.map((c) => ({ c, size: c.size }));
+    if (node.loose > 0) items.push({ loose: true, size: node.loose });
+    items.sort((a, b) => b.size - a.size);
+    for (const x of items) {
+      if (!x.loose) { liveRow(x.c, join(rel, x.c.name), depth + 1, node.size, out); continue; }
+      const r = el('div', 'row more');
+      const n = el('div', 'name');
+      n.style.paddingLeft = `${(depth + 1) * 16 + 20}px`;
+      n.append(fileIcon(), el('span', 'label', 'Files in this folder'));
+      r.append(n, el('div', 'num', fmtSize(x.size)), pctCell(x.size, node.size));
+      out.append(r);
+    }
+    if (node.more) {
+      const more = el('div', 'row more');
+      const n = el('div', 'name');
+      n.style.paddingLeft = `${(depth + 1) * 16 + 20}px`;
+      n.append(el('span', 'label', `${fmtNum(node.more)} more folders`));
+      more.append(n, el('div', 'num', fmtSize(node.more_size)), pctCell(node.more_size, node.size));
+      out.append(more);
+    }
+  }
+}
+
+function renderLive() {
+  if (!liveData) return;
+  const root = { ...liveData, name: rootName };
+  const frag = document.createDocumentFragment();
+  liveRow(root, '', 0, null, frag);
+  const note = el('div', 'live-note muted', 'Showing folders scanned so far. Files and full details appear when the scan finishes.');
+  frag.append(note);
+  treeEl.replaceChildren(frag);
+  emptyEl.hidden = true;
+
+  const focus = liveFind(liveFocus) || liveData;
+  renderCrumbs(focus, liveFocus, (rel) => { liveFocus = rel; renderLive(); });
+  tmData = { data: { ...focus, name: liveFocus ? focus.name : rootName }, rel: liveFocus, live: true };
+  if (activeTab === 'treemap') drawTreemap();
+  for (const id of ['#ext-table', '#top-table']) {
+    const t = $(id);
+    if (!t.dataset.waiting) {
+      t.replaceChildren(el('caption', 'empty', 'Available when the scan finishes.'));
+      t.dataset.waiting = '1';
+    }
+  }
+}
 
 // ---------- tree ----------
 function makeItem(node, rel, depth, parentSize) {
@@ -294,26 +473,31 @@ async function select(rel) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement) return;
-  if ((e.key === 'Backspace' || (e.altKey && e.key === 'ArrowUp')) && selected && loadedId != null) {
+  if (e.target instanceof HTMLInputElement || picker.open) return;
+  if (!(e.key === 'Backspace' || (e.altKey && e.key === 'ArrowUp'))) return;
+  if (liveData && liveFocus) {
+    e.preventDefault();
+    liveFocus = parentOf(liveFocus);
+    renderLive();
+  } else if (selected && loadedId != null) {
     e.preventDefault();
     select(parentOf(selected));
   }
 });
 
 // ---------- detail pane ----------
-function renderCrumbs(info) {
+function renderCrumbs(info, at = selected, pick = select) {
   crumbsEl.textContent = '';
   const segs = [[rootName, '']];
   let acc = '';
-  if (selected) for (const part of selected.split('/')) segs.push([part, (acc = join(acc, part))]);
+  if (at) for (const part of at.split('/')) segs.push([part, (acc = join(acc, part))]);
   segs.forEach(([name, rel], i) => {
     if (i) crumbsEl.append(el('span', 'sep', '›'));
     if (i === segs.length - 1) {
       crumbsEl.append(el('span', 'cur', name));
     } else {
       const a = el('a', null, name);
-      a.addEventListener('click', () => select(rel));
+      a.addEventListener('click', () => pick(rel));
       crumbsEl.append(a);
     }
   });
@@ -325,7 +509,8 @@ for (const btn of document.querySelectorAll('.tabs button')) {
     activeTab = btn.dataset.tab;
     for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b === btn));
     for (const t of ['treemap', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
-    if (loadedId != null) renderDetail();
+    if (liveData) renderLive();
+    else if (loadedId != null) renderDetail();
   });
 }
 
@@ -356,6 +541,7 @@ async function renderDetail() {
       renderCrumbs(info);
       const table = $('#ext-table');
       table.textContent = '';
+      delete table.dataset.waiting;
       headRow(table, [['Type'], ['Size', 'num'], ['Share'], ['Files', 'num']]);
       const tbody = el('tbody');
       for (const x of list) {
@@ -375,6 +561,7 @@ async function renderDetail() {
       renderCrumbs(info);
       const table = $('#top-table');
       table.textContent = '';
+      delete table.dataset.waiting;
       headRow(table, [['File'], ['Size', 'num'], ['On disk', 'num c-alloc'], ['Modified']]);
       const tbody = el('tbody');
       for (const f of list) {
@@ -464,9 +651,14 @@ function label(ctx, text, x, y, maxW, dark, bold, muted) {
 
 function drawLevel(ctx, node, rel, x, y, w, h, depth, hue, dark) {
   const list = (node.children || []).filter((c) => c.size > 0).map((c) => ({ node: c, value: c.size }));
+  // squarify needs the list sorted by value, descending (extra tiles are appended below).
+  if (node.loose > 0) {
+    list.push({ other: true, node: { name: 'Files in this folder', size: node.loose }, value: node.loose });
+  }
   if (node.more_size > 0) {
     list.push({ other: true, node: { name: `${fmtNum(node.more)} smaller items`, size: node.more_size }, value: node.more_size });
   }
+  list.sort((a, b) => b.value - a.value);
   squarify(list, x, y, w, h).forEach((r, i) => {
     const c = r.item.node;
     const other = !!r.item.other;
@@ -551,12 +743,141 @@ canvas.addEventListener('mouseleave', () => { tip.hidden = true; });
 canvas.addEventListener('click', (e) => {
   const h = hitAt(e);
   if (!h || h.other) return;
+  if (tmData && tmData.live) {
+    if (h.rel !== liveFocus) { tip.hidden = true; liveFocus = h.rel; renderLive(); }
+    return;
+  }
   const target = h.node.dir ? h.rel : parentOf(h.rel);
   if (target !== selected) { tip.hidden = true; select(target); }
 });
 
 new ResizeObserver(() => requestAnimationFrame(drawTreemap)).observe(canvas.parentElement);
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawTreemap);
+
+// ---------- folder picker ----------
+const picker = $('#picker');
+const pickerTree = $('#picker-tree');
+const pickerPath = $('#picker-path');
+const pickerOk = $('#picker-ok');
+const pickItems = new Map(); // absolute path -> picker item
+let pickChosen = null;
+
+const childPath = (dir, name) => (dir.endsWith('/') ? dir : `${dir}/`) + name;
+
+function pickChoose(it) {
+  if (pickChosen) pickChosen.row.classList.remove('selected');
+  pickChosen = it;
+  it.row.classList.add('selected');
+  it.row.scrollIntoView({ block: 'nearest' });
+  pickerPath.textContent = it.path;
+  pickerPath.title = it.path;
+  pickerOk.disabled = false;
+}
+
+function pickItem(d, depth) {
+  const wrap = el('div', 'item');
+  const row = el('div', 'prow');
+  row.setAttribute('role', 'treeitem');
+  row.style.paddingLeft = `${8 + depth * 16}px`;
+  const chev = el('button', 'chev');
+  chev.type = 'button';
+  chev.tabIndex = -1;
+  chev.setAttribute('aria-label', 'Expand');
+  chev.append(chevronIcon());
+  const label = el('span', 'label', d.name);
+  label.title = d.path;
+  row.append(chev, folderIcon(), label);
+  const kids = el('div', 'kids');
+  kids.hidden = true;
+  wrap.append(row, kids);
+  const it = { path: d.path, depth, row, kids, chev, loaded: false, open: false };
+  pickItems.set(d.path, it);
+  row.addEventListener('click', () => pickChoose(it));
+  row.addEventListener('dblclick', () => pickToggle(it));
+  chev.addEventListener('click', (e) => { e.stopPropagation(); pickToggle(it); });
+  return wrap;
+}
+
+async function pickExpand(it) {
+  if (!it.loaded) {
+    it.loaded = true;
+    it.chev.classList.add('busy');
+    try {
+      const list = await api(`/api/browse?path=${encodeURIComponent(it.path)}`);
+      for (const d of list) it.kids.append(pickItem(d, it.depth + 1));
+      if (!list.length) it.chev.classList.add('none');
+    } catch (e) {
+      const msg = el('div', 'prow muted', e.message);
+      msg.style.paddingLeft = `${8 + (it.depth + 1) * 16 + 20}px`;
+      it.kids.append(msg);
+    } finally {
+      it.chev.classList.remove('busy');
+    }
+  }
+  it.kids.hidden = false;
+  it.open = true;
+  it.chev.classList.add('open');
+}
+
+function pickToggle(it) {
+  if (it.open) {
+    it.kids.hidden = true;
+    it.open = false;
+    it.chev.classList.remove('open');
+  } else {
+    pickExpand(it);
+  }
+}
+
+async function openPicker() {
+  pickItems.clear();
+  pickChosen = null;
+  pickerTree.textContent = '';
+  pickerPath.textContent = '';
+  pickerOk.disabled = true;
+  picker.showModal();
+  let tops;
+  try {
+    tops = await api('/api/browse');
+  } catch (e) {
+    pickerTree.append(el('div', 'prow muted', e.message));
+    return;
+  }
+  for (const d of tops) pickerTree.append(pickItem(d, 0));
+
+  // Open the tree at the folder in the path box, as far as it exists.
+  const target = pathInput.value.trim().replace(/(.)\/+$/, '$1');
+  const top = tops
+    .filter((t) => target === t.path || target.startsWith(childPath(t.path, '')))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  if (!top) {
+    if (tops.length === 1) await pickExpand(pickItems.get(tops[0].path));
+    return;
+  }
+  let it = pickItems.get(top.path);
+  pickChoose(it);
+  for (const part of target.slice(top.path.length).split('/').filter(Boolean)) {
+    await pickExpand(it);
+    const next = pickItems.get(childPath(it.path, part));
+    if (!next) break;
+    it = next;
+    pickChoose(it);
+  }
+  await pickExpand(it);
+}
+
+$('#browse-btn').addEventListener('click', openPicker);
+$('#picker-cancel').addEventListener('click', () => picker.close());
+picker.addEventListener('click', (e) => { if (e.target === picker) picker.close(); }); // backdrop
+pickerOk.addEventListener('click', () => {
+  if (!pickChosen) return;
+  picker.close();
+  pathInput.value = pickChosen.path;
+  startScan(pickChosen.path);
+});
+picker.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && pickChosen && e.target.tagName !== 'BUTTON') { e.preventDefault(); pickerOk.click(); }
+});
 
 // ---------- init ----------
 (async function init() {
@@ -571,7 +892,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawTreema
     pathInput.value = config.roots[0] || '';
     const s = await api('/api/status');
     if (s.root) pathInput.value = s.root;
-    if (s.state === 'running') clearResults('Scanning…');
+    if (s.state === 'running' && !showingPrevious(s)) clearResults('Scanning…');
   } catch (e) {
     statusEl.append(el('span', 'err', `Cannot reach server: ${e.message}`));
   }

@@ -8,7 +8,7 @@ use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 /// Kernel/virtual filesystems that never hold user data and must not be walked.
@@ -49,6 +49,39 @@ impl Node {
     }
 }
 
+/// How many folder levels below the scan root get a live node.
+pub const LIVE_DEPTH: usize = 3;
+
+/// Running totals for one folder, updated while the scan is in progress.
+/// Only the top `LIVE_DEPTH` levels get one, so memory stays small.
+#[derive(Default)]
+pub struct LiveDir {
+    pub name: Box<str>,
+    pub size: AtomicU64,
+    pub allocated: AtomicU64,
+    pub files: AtomicU64,
+    pub dirs: AtomicU64,
+    /// The whole subtree has been scanned.
+    pub done: AtomicBool,
+    pub children: Mutex<Vec<Arc<LiveDir>>>,
+}
+
+impl LiveDir {
+    fn new(name: Box<str>) -> Self {
+        Self { name, ..Default::default() }
+    }
+
+    /// Find a descendant by a `/`-separated path relative to this node.
+    pub fn find(self: &Arc<Self>, rel: &str) -> Option<Arc<LiveDir>> {
+        let mut cur = self.clone();
+        for seg in rel.split('/').filter(|s| !s.is_empty()) {
+            let next = cur.children.lock().unwrap().iter().find(|c| &*c.name == seg).cloned()?;
+            cur = next;
+        }
+        Some(cur)
+    }
+}
+
 /// Live counters, readable while a scan runs.
 #[derive(Default)]
 pub struct Progress {
@@ -58,6 +91,8 @@ pub struct Progress {
     pub errors: AtomicU64,
     pub cancel: AtomicBool,
     pub current: Mutex<String>,
+    /// Partial folder totals of the scan root, for showing results before the scan ends.
+    pub live: Arc<LiveDir>,
 }
 
 #[derive(Clone, Default)]
@@ -92,7 +127,7 @@ impl Ctx<'_> {
 
 /// Mount points of pseudo filesystems (proc, sysfs, ...) from /proc/self/mountinfo.
 /// This also catches a host's /proc bind-mounted into a container (e.g. /host/proc).
-fn pseudo_fs_mounts() -> Vec<PathBuf> {
+pub fn pseudo_fs_mounts() -> Vec<PathBuf> {
     fs::read_to_string("/proc/self/mountinfo")
         .map(|s| parse_mountinfo(&s))
         .unwrap_or_default()
@@ -146,7 +181,8 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> std::io::Re
     };
     let name: Box<str> = root.to_string_lossy().into();
     if md.is_dir() {
-        Ok(scan_dir(&ctx, root, name, mtime_of(&md)))
+        let live = &*progress.live;
+        Ok(scan_dir(&ctx, root, name, mtime_of(&md), 0, &[live]))
     } else {
         let (size, allocated) = ctx.file_sizes(&md);
         Ok(file_node(name, size, allocated, mtime_of(&md)))
@@ -157,7 +193,26 @@ fn file_node(name: Box<str>, size: u64, allocated: u64, mtime: i64) -> Node {
     Node { name, is_dir: false, size, allocated, files: 0, dirs: 0, mtime, error: false, children: Vec::new() }
 }
 
-fn scan_dir(ctx: &Ctx, path: &Path, name: Box<str>, mtime: i64) -> Node {
+/// `live` holds the live nodes of the ancestors and, while `depth <= LIVE_DEPTH`, of this folder too
+/// (then it is the last element).
+fn scan_dir(ctx: &Ctx, path: &Path, name: Box<str>, mtime: i64, depth: usize, live: &[&LiveDir]) -> Node {
+    let own_live = (depth <= LIVE_DEPTH).then(|| live[live.len() - 1]);
+    let node = scan_dir_inner(ctx, path, name, mtime, depth, live, own_live);
+    if let Some(l) = own_live {
+        l.done.store(true, Relaxed);
+    }
+    node
+}
+
+fn scan_dir_inner(
+    ctx: &Ctx,
+    path: &Path,
+    name: Box<str>,
+    mtime: i64,
+    depth: usize,
+    live: &[&LiveDir],
+    own_live: Option<&LiveDir>,
+) -> Node {
     let p = ctx.progress;
     p.dirs.fetch_add(1, Relaxed);
     if let Ok(mut cur) = p.current.try_lock() {
@@ -178,6 +233,7 @@ fn scan_dir(ctx: &Ctx, path: &Path, name: Box<str>, mtime: i64) -> Node {
     };
 
     let mut subdirs = Vec::new();
+    let (mut own_size, mut own_alloc, mut own_files) = (0u64, 0u64, 0u64);
     for entry in entries {
         let Ok(entry) = entry else {
             node.error = true;
@@ -201,13 +257,40 @@ fn scan_dir(ctx: &Ctx, path: &Path, name: Box<str>, mtime: i64) -> Node {
             let (size, allocated) = ctx.file_sizes(&md);
             p.files.fetch_add(1, Relaxed);
             p.bytes.fetch_add(size, Relaxed);
+            own_size += size;
+            own_alloc += allocated;
+            own_files += 1;
             node.children.push(file_node(child_name, size, allocated, mtime_of(&md)));
         }
     }
 
+    // Publish this folder's own files to the live totals of every live ancestor.
+    for l in live {
+        l.size.fetch_add(own_size, Relaxed);
+        l.allocated.fetch_add(own_alloc, Relaxed);
+        l.files.fetch_add(own_files, Relaxed);
+        l.dirs.fetch_add(subdirs.len() as u64, Relaxed);
+    }
+    // Live nodes for the subfolders, created before descending so they show up at once.
+    let sub_live: Vec<Option<Arc<LiveDir>>> = match own_live {
+        Some(l) if depth < LIVE_DEPTH => {
+            let made: Vec<Arc<LiveDir>> = subdirs.iter().map(|(_, n, _)| Arc::new(LiveDir::new(n.clone()))).collect();
+            l.children.lock().unwrap().extend(made.iter().cloned());
+            made.into_iter().map(Some).collect()
+        }
+        _ => vec![None; subdirs.len()],
+    };
+
     let sub: Vec<Node> = subdirs
         .into_par_iter()
-        .map(|(path, name, mtime)| scan_dir(ctx, &path, name, mtime))
+        .zip(sub_live)
+        .map(|((path, name, mtime), sl)| match &sl {
+            Some(sl) => {
+                let chain: Vec<&LiveDir> = live.iter().copied().chain([&**sl]).collect();
+                scan_dir(ctx, &path, name, mtime, depth + 1, &chain)
+            }
+            None => scan_dir(ctx, &path, name, mtime, depth + 1, live),
+        })
         .collect();
     node.children.extend(sub);
 
@@ -329,6 +412,30 @@ mod tests {
         let ext = extensions(&tree);
         assert_eq!(ext[0].ext, "bin");
         assert_eq!((ext[1].ext.as_str(), ext[1].files, ext[1].size), ("txt", 2, 400));
+    }
+
+    #[test]
+    fn live_totals_match_tree() {
+        let root = std::env::temp_dir().join(format!("ksb-live-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a/b/c/d/e")).unwrap();
+        fs::write(root.join("top"), vec![0u8; 10]).unwrap();
+        fs::write(root.join("a/x"), vec![0u8; 20]).unwrap();
+        fs::write(root.join("a/b/c/d/e/deep"), vec![0u8; 40]).unwrap();
+        let progress = Progress::default();
+        let tree = scan(&root, &ScanOptions::default(), &progress).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        let live = progress.live.clone();
+        assert!(live.done.load(Relaxed));
+        assert_eq!(live.size.load(Relaxed), tree.size);
+        assert_eq!(live.files.load(Relaxed), tree.files);
+        assert_eq!(live.dirs.load(Relaxed), tree.dirs);
+        // Levels up to LIVE_DEPTH have live nodes, deeper ones are folded into their ancestors.
+        let c = live.find("a/b/c").unwrap();
+        assert_eq!(c.size.load(Relaxed), 40);
+        assert!(c.children.lock().unwrap().is_empty());
+        assert_eq!(live.find("a").unwrap().size.load(Relaxed), 60);
     }
 
     #[test]
