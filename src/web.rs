@@ -1,6 +1,7 @@
 //! HTTP API and embedded web UI.
 
 use crate::scanner::{self, LiveDir, Node, Progress};
+use crate::schedule::{self, Schedule, Settings};
 use crate::Args;
 use axum::{
     extract::{Query, State},
@@ -58,21 +59,49 @@ pub struct AppState {
     args: Args,
     slot: RwLock<ScanSlot>,
     next_rescan: Mutex<Option<SystemTime>>,
-    /// Woken when a scan starts or ends, so the scheduler can recompute at once.
-    pub scan_changed: tokio::sync::Notify,
+    /// Woken when a scan starts or ends or the schedule changes, so the scheduler recomputes at once.
+    pub wake: tokio::sync::Notify,
+    rescan: RwLock<RescanCfg>,
+    /// The schedule comes from `--rescan` and cannot be changed from the UI.
+    rescan_locked: bool,
+    /// Where UI settings are saved; none if there is no config folder.
+    settings_path: Option<PathBuf>,
+    /// The settings file's contents (with `--rescan`, the schedule in effect differs from these).
+    settings: Mutex<Settings>,
+    /// Differs between server runs, so pages can tell that the server restarted.
+    instance: u64,
+}
+
+#[derive(Clone, Default)]
+struct RescanCfg {
+    schedule: Option<Schedule>,
+    /// Folder to rescan; none means the last scanned folder.
+    path: Option<PathBuf>,
 }
 
 /// What the scheduler needs to know.
 pub struct RescanInfo {
-    pub root: Option<PathBuf>,
+    /// The folder a rescan would scan.
+    pub target: Option<PathBuf>,
     pub running: bool,
     pub last_finished: Option<SystemTime>,
 }
 
 impl AppState {
-    pub fn new(args: Args) -> Self {
+    pub fn new(args: Args, settings_path: Option<PathBuf>, settings: &Settings) -> Self {
+        let rescan_locked = args.rescan.is_some();
+        let rescan = if rescan_locked {
+            RescanCfg { schedule: args.rescan, path: None }
+        } else {
+            RescanCfg { schedule: settings.schedule(), path: settings.rescan_path.clone() }
+        };
         Self {
             args,
+            rescan: RwLock::new(rescan),
+            rescan_locked,
+            settings_path,
+            settings: Mutex::new(settings.clone()),
+            instance: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64),
             slot: RwLock::new(ScanSlot {
                 id: 0,
                 state: ScanState::Idle,
@@ -87,13 +116,55 @@ impl AppState {
                 scheduled: false,
             }),
             next_rescan: Mutex::new(None),
-            scan_changed: tokio::sync::Notify::new(),
+            wake: tokio::sync::Notify::new(),
         }
     }
 
     pub fn rescan_info(&self) -> RescanInfo {
         let s = self.slot.read().unwrap();
-        RescanInfo { root: s.root.as_ref().map(PathBuf::from), running: s.state == ScanState::Running, last_finished: s.last_finished }
+        let target = self
+            .rescan
+            .read()
+            .unwrap()
+            .path
+            .clone()
+            .or_else(|| s.root.as_ref().map(PathBuf::from))
+            .or_else(|| self.settings.lock().unwrap().last_scanned.clone());
+        RescanInfo { target, running: s.state == ScanState::Running, last_finished: s.last_finished }
+    }
+
+    pub fn schedule(&self) -> Option<Schedule> {
+        self.rescan.read().unwrap().schedule
+    }
+
+    /// The folder to scan when the server starts: with a schedule from the settings file and
+    /// "scan at startup" on, the schedule's folder or else the last scanned one.
+    pub fn startup_scan_path(&self) -> Option<PathBuf> {
+        if self.rescan_locked || self.schedule().is_none() {
+            return None;
+        }
+        // One lock at a time (rescan_info takes them in the other order).
+        let (on, last) = {
+            let settings = self.settings.lock().unwrap();
+            (settings.scan_at_startup, settings.last_scanned.clone())
+        };
+        let path = self.rescan.read().unwrap().path.clone();
+        on.then(|| path.or(last)).flatten()
+    }
+
+    /// Change the settings and save them; on a save error nothing changes.
+    fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let mut current = self.settings.lock().unwrap();
+        let mut next = current.clone();
+        change(&mut next);
+        if next == *current {
+            return Ok(());
+        }
+        if let Some(file) = &self.settings_path {
+            next.save(file).map_err(|e| format!("Could not save {}: {e}", file.display()))?;
+        }
+        *current = next;
+        Ok(())
     }
 
     pub fn set_next_rescan(&self, t: Option<SystemTime>) {
@@ -156,9 +227,12 @@ pub fn router(state: Shared) -> Router {
         .route("/api/scan", post(start_scan))
         .route("/api/scan/cancel", post(cancel_scan))
         .route("/api/live", get(live))
+        .route("/api/schedule", get(get_schedule).put(put_schedule))
+        .route("/api/rescan", post(rescan_now))
         .route("/api/browse", get(browse))
         .route("/api/node", get(node))
         .route("/api/top", get(top))
+        .route("/api/strata", get(strata))
         .route("/api/extensions", get(extensions))
         .with_state(state)
 }
@@ -172,11 +246,14 @@ async fn config(State(st): State<Shared>) -> Json<serde_json::Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "roots": st.suggested_roots(),
         "restricted": !st.args.roots.is_empty(),
+        "last_scanned": st.settings.lock().unwrap().last_scanned.as_ref().map(|p| p.display().to_string()),
     }))
 }
 
 #[derive(Serialize)]
 struct StatusOut {
+    /// Changes when the server restarts.
+    instance: u64,
     id: u64,
     state: &'static str,
     root: Option<String>,
@@ -197,6 +274,10 @@ struct StatusOut {
     rescan: Option<String>,
     /// Unix time of the next scheduled rescan.
     next_rescan: Option<u64>,
+    /// The folder the next rescan would scan.
+    rescan_target: Option<String>,
+    /// Server clock (unix ms), so pages can count down correctly even if their clock differs.
+    now_ms: u64,
 }
 
 fn unix(t: SystemTime) -> u64 {
@@ -208,6 +289,7 @@ async fn status(State(st): State<Shared>) -> Json<StatusOut> {
     let p = &s.progress;
     let running = s.state == ScanState::Running;
     Json(StatusOut {
+        instance: st.instance,
         id: s.id,
         state: s.state.as_str(),
         root: s.root.clone(),
@@ -221,25 +303,72 @@ async fn status(State(st): State<Shared>) -> Json<StatusOut> {
         has_results: s.tree.is_some(),
         results_at: s.tree_at.map(unix),
         scheduled: s.scheduled,
-        rescan: st.args.rescan.map(|r| r.to_string()),
+        rescan: st.schedule().map(|r| r.to_string()),
         next_rescan: st.next_rescan.lock().unwrap().map(unix),
+        rescan_target: if st.schedule().is_some() {
+            st.rescan.read().unwrap().path.clone().or_else(|| s.root.as_ref().map(PathBuf::from)).map(|p| p.display().to_string())
+        } else {
+            None
+        },
+        now_ms: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
     })
 }
 
 #[derive(Deserialize)]
 struct ScanReq {
     path: String,
+    /// When `path` contains the current scan's folder: carry on from that scan (stopping it if it
+    /// is running) and reuse what it finished, instead of starting from nothing.
+    #[serde(default)]
+    reuse: bool,
 }
 
 async fn start_scan(State(st): State<Shared>, Json(req): Json<ScanReq>) -> Result<Json<serde_json::Value>, ApiError> {
-    let id = begin_scan(&st, PathBuf::from(req.path.trim()), false)?;
+    let path = PathBuf::from(req.path.trim());
+    // Check first, so a running scan is not stopped for a folder that cannot be scanned.
+    check_scan_path(&st, &path)?;
+    let reuse = if req.reuse { take_for_reuse(&st, &path).await } else { None };
+    let id = begin_scan_reusing(&st, path, false, reuse)?;
     Ok(Json(json!({ "id": id })))
+}
+
+/// The current scan's folder and result, if `path` strictly contains that folder. A running scan
+/// is stopped first, and its partial result used.
+async fn take_for_reuse(st: &Shared, path: &Path) -> Option<(PathBuf, Arc<Node>)> {
+    let root = PathBuf::from(st.slot.read().unwrap().root.clone()?);
+    if root == path || !root.starts_with(path) {
+        return None;
+    }
+    let was_running = st.slot.read().unwrap().state == ScanState::Running;
+    if was_running {
+        st.cancel_scan();
+        // Every folder checks for cancellation before reading, so this is quick.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while st.slot.read().unwrap().state == ScanState::Running && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    let s = st.slot.read().unwrap();
+    if s.state == ScanState::Running || s.root.as_deref().map(PathBuf::from).as_deref() != Some(&*root) {
+        return None;
+    }
+    s.tree.clone().map(|t| (root, t))
 }
 
 /// Validate `path` and start scanning it in the background, replacing any previous scan.
 /// With `keep_previous` (scheduled rescans), the previous results stay available until the new
 /// scan has finished, and are kept if it is cancelled or fails.
 pub fn begin_scan(st: &Shared, path: PathBuf, keep_previous: bool) -> Result<u64, ApiError> {
+    begin_scan_reusing(st, path, keep_previous, None)
+}
+
+/// `begin_scan`, reusing the complete parts of `reuse` (an earlier root folder inside `path`, and its result).
+fn begin_scan_reusing(st: &Shared, path: PathBuf, keep_previous: bool, reuse: Option<(PathBuf, Arc<Node>)>) -> Result<u64, ApiError> {
+    check_scan_path(st, &path)?;
+    start_scan_task(st, path, keep_previous, reuse)
+}
+
+fn check_scan_path(st: &AppState, path: &Path) -> Result<(), ApiError> {
     if path.as_os_str().is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "Enter a folder to scan".into()));
     }
@@ -249,7 +378,10 @@ pub fn begin_scan(st: &Shared, path: PathBuf, keep_previous: bool) -> Result<u64
     if !st.is_allowed(&path) {
         return Err(ApiError(StatusCode::FORBIDDEN, format!("Scanning {} is not allowed on this server", path.display())));
     }
+    Ok(())
+}
 
+fn start_scan_task(st: &Shared, path: PathBuf, keep_previous: bool, reuse: Option<(PathBuf, Arc<Node>)>) -> Result<u64, ApiError> {
     let progress = Arc::new(Progress::default());
     let id = {
         let mut s = st.slot.write().unwrap();
@@ -268,12 +400,19 @@ pub fn begin_scan(st: &Shared, path: PathBuf, keep_previous: bool) -> Result<u64
         }
         s.id
     };
-    st.scan_changed.notify_one();
+    st.wake.notify_one();
+    if let Err(e) = st.update_settings(|s| s.last_scanned = Some(path.clone())) {
+        eprintln!("{e}");
+    }
 
     let st = st.clone();
     let opts = st.args.scan_options();
     tokio::task::spawn_blocking(move || {
-        let result = scanner::scan(&path, &opts, &progress);
+        if let Some((from, _)) = &reuse {
+            println!("Scanning {}, reusing the results for {}", path.display(), from.display());
+        }
+        let result = scanner::scan_reusing(&path, &opts, &progress, reuse.as_ref().map(|(p, t)| (p.as_path(), &**t)));
+        drop(reuse);
         let mut s = st.slot.write().unwrap();
         if s.id != id {
             return; // superseded by a newer scan
@@ -296,7 +435,7 @@ pub fn begin_scan(st: &Shared, path: PathBuf, keep_previous: bool) -> Result<u64
             }
         }
         drop(s);
-        st.scan_changed.notify_one();
+        st.wake.notify_one();
     });
     Ok(id)
 }
@@ -535,4 +674,214 @@ async fn browse(State(st): State<Shared>, Query(q): Query<BrowseQuery>) -> Resul
     })
     .await
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+#[derive(Serialize)]
+struct ScheduleOut {
+    /// As `schedule::parse` accepts it (`03:00`, `6h`), or null when off.
+    rescan: Option<String>,
+    /// Human form, e.g. "daily at 03:00".
+    label: Option<String>,
+    /// Saved folder to rescan; null means the last scanned folder.
+    path: Option<String>,
+    /// The folder the next rescan would scan.
+    target: Option<String>,
+    next_rescan: Option<u64>,
+    /// Set by `--rescan`: read-only here.
+    locked: bool,
+    /// Where changes are saved, or null if they only last until restart.
+    settings_path: Option<String>,
+    /// Scan the schedule's folder when the server starts.
+    scan_at_startup: bool,
+}
+
+fn schedule_out(st: &AppState) -> ScheduleOut {
+    let cfg = st.rescan.read().unwrap().clone();
+    ScheduleOut {
+        rescan: cfg.schedule.map(|s| s.spec()),
+        label: cfg.schedule.map(|s| s.to_string()),
+        path: cfg.path.map(|p| p.display().to_string()),
+        target: st.rescan_info().target.map(|p| p.display().to_string()),
+        next_rescan: st.next_rescan.lock().unwrap().map(unix),
+        locked: st.rescan_locked,
+        settings_path: st.settings_path.as_ref().map(|p| p.display().to_string()),
+        scan_at_startup: st.settings.lock().unwrap().scan_at_startup,
+    }
+}
+
+async fn get_schedule(State(st): State<Shared>) -> Json<ScheduleOut> {
+    Json(schedule_out(&st))
+}
+
+#[derive(Deserialize)]
+struct ScheduleIn {
+    /// `03:00`, `6h`, ... or null/empty for off.
+    rescan: Option<String>,
+    /// Folder to rescan, or null/empty for the last scanned folder.
+    path: Option<String>,
+    /// Left out: unchanged.
+    scan_at_startup: Option<bool>,
+}
+
+async fn put_schedule(State(st): State<Shared>, Json(req): Json<ScheduleIn>) -> Result<Json<ScheduleOut>, ApiError> {
+    let bad = |m: String| ApiError(StatusCode::BAD_REQUEST, m);
+    if st.rescan_locked {
+        return Err(ApiError(StatusCode::CONFLICT, "The schedule is set by --rescan on the command line".into()));
+    }
+    let spec = req.rescan.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+    let schedule = spec.as_deref().map(schedule::parse).transpose().map_err(bad)?;
+    let path = req.path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).map(PathBuf::from);
+    if let Some(p) = &path {
+        if !p.is_absolute() {
+            return Err(bad("The folder must be an absolute path".into()));
+        }
+        if !p.is_dir() {
+            return Err(bad(format!("Not a readable folder: {}", p.display())));
+        }
+        if !st.is_allowed(p) {
+            return Err(ApiError(StatusCode::FORBIDDEN, format!("Scanning {} is not allowed on this server", p.display())));
+        }
+    }
+    st.update_settings(|s| {
+        s.rescan = schedule.map(|s| s.spec());
+        s.rescan_path = path.clone();
+        if let Some(on) = req.scan_at_startup {
+            s.scan_at_startup = on;
+        }
+    })
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    *st.rescan.write().unwrap() = RescanCfg { schedule, path };
+    match schedule {
+        Some(s) => println!("Rescan schedule set to {s}"),
+        None => println!("Rescan schedule turned off"),
+    }
+    st.wake.notify_one();
+    // Give the scheduler a moment to work out the next rescan time.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    Ok(Json(schedule_out(&st)))
+}
+
+/// Rescan now, the way the schedule would: previous results stay until it finishes.
+async fn rescan_now(State(st): State<Shared>) -> Result<Json<serde_json::Value>, ApiError> {
+    let target = st.rescan_info().target.ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "Nothing to rescan yet: scan a folder first".into()))?;
+    let id = begin_scan(&st, target, true)?;
+    Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+struct StrataQuery {
+    #[serde(default)]
+    path: String,
+    /// Subfolders shown as hills.
+    limit: Option<usize>,
+    /// Sub-subfolders shown inside each hill.
+    sub: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct StrataPart {
+    name: String,
+    size: u64,
+    layers: scanner::Layers,
+}
+
+#[derive(Serialize)]
+struct StrataHill {
+    name: String,
+    dir: bool,
+    size: u64,
+    files: u64,
+    layers: scanner::Layers,
+    /// The largest subfolders, each a column of the hill.
+    parts: Vec<StrataPart>,
+    /// Everything else in the hill (its own files and smaller subfolders), as one column.
+    rest: StrataPart,
+}
+
+#[derive(Serialize)]
+struct StrataOut {
+    name: String,
+    size: u64,
+    files: u64,
+    /// Unix seconds the ages are measured from.
+    now: i64,
+    /// Upper ends of the age bands, in days.
+    bands: [i64; 7],
+    layers: scanner::Layers,
+    hills: Vec<StrataHill>,
+    /// Files directly in this folder.
+    loose: StrataPart,
+    /// Subfolders beyond `limit`, together.
+    more: StrataPart,
+    more_count: usize,
+}
+
+fn strata_out(n: &Node, limit: usize, sub: usize, now: i64) -> StrataOut {
+    let hill = |c: &Node| -> StrataHill {
+        if !c.is_dir {
+            let layers = scanner::age_layers(c, now);
+            return StrataHill { name: c.name.to_string(), dir: false, size: c.size, files: 1, layers, parts: vec![], rest: StrataPart { name: String::new(), size: 0, layers: Default::default() } };
+        }
+        let mut layers = scanner::Layers::default();
+        let mut parts = Vec::new();
+        let mut rest = StrataPart { name: "other".into(), size: 0, layers: scanner::own_age_layers(c, now) };
+        let mut shown = 0;
+        for g in &c.children {
+            if !g.is_dir {
+                rest.size += g.size;
+                continue;
+            }
+            let gl = scanner::age_layers(g, now);
+            layers.add(&gl);
+            if shown < sub {
+                parts.push(StrataPart { name: g.name.to_string(), size: g.size, layers: gl });
+                shown += 1;
+            } else {
+                rest.size += g.size;
+                rest.layers.add(&gl);
+            }
+        }
+        layers.add(&scanner::own_age_layers(c, now));
+        StrataHill { name: c.name.to_string(), dir: true, size: c.size, files: c.files, layers, parts, rest }
+    };
+    let dirs: Vec<&Node> = n.children.iter().filter(|c| c.is_dir).collect();
+    let shown = dirs.len().min(limit);
+    let hills: Vec<StrataHill> = dirs[..shown].iter().map(|c| hill(c)).collect();
+    let mut more = StrataPart { name: format!("{} smaller folders", dirs.len() - shown), size: 0, layers: Default::default() };
+    for c in &dirs[shown..] {
+        more.size += c.size;
+        more.layers.add(&scanner::age_layers(c, now));
+    }
+    let loose_layers = scanner::own_age_layers(n, now);
+    let loose = StrataPart { name: "Files in this folder".into(), size: loose_layers.bytes.iter().sum(), layers: loose_layers };
+    let mut layers = loose_layers;
+    for h in &hills {
+        layers.add(&h.layers);
+    }
+    layers.add(&more.layers);
+    StrataOut {
+        name: n.name.to_string(),
+        size: n.size,
+        files: n.files,
+        now,
+        bands: scanner::AGE_BANDS_DAYS,
+        layers,
+        hills,
+        loose,
+        more,
+        more_count: dirs.len() - shown,
+    }
+}
+
+/// Folder sizes split by how long ago their files were last used, for the Strata view.
+async fn strata(State(st): State<Shared>, Query(q): Query<StrataQuery>) -> Result<Json<StrataOut>, ApiError> {
+    let tree = current_tree(&st)?;
+    let limit = q.limit.unwrap_or(40).clamp(1, 200);
+    let sub = q.sub.unwrap_or(12).clamp(0, 100);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    tokio::task::spawn_blocking(move || tree.find(&q.path).filter(|n| n.is_dir).map(|n| strata_out(n, limit, sub, now)))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map(Json)
+        .ok_or_else(|| not_found("Folder not found in scan"))
 }

@@ -32,7 +32,14 @@ const parentOf = (rel) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')
 const nodeUrl = (rel, params) => `/api/node?path=${encodeURIComponent(rel)}${params}`;
 
 async function api(url, opts) {
-  const r = await fetch(url, opts);
+  let r;
+  try {
+    r = await fetch(url, opts);
+  } catch (e) {
+    setConnected(false);
+    throw e;
+  }
+  setConnected(true);
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).error || msg; } catch { /* not json */ }
@@ -76,6 +83,86 @@ function pctCell(part, whole) {
   return cell;
 }
 
+// ---------- footer: next rescan countdown ----------
+let lastStatus = null;
+let clockOffset = 0; // server clock minus ours, in ms
+const serverNow = () => (Date.now() + clockOffset) / 1000;
+
+/** "5 h 12 min", "4 min 05 s", "42 s". */
+function fmtSpan(secs) {
+  secs = Math.max(0, Math.floor(secs));
+  const d = Math.floor(secs / 86400), h = Math.floor((secs % 86400) / 3600), m = Math.floor((secs % 3600) / 60), sec = secs % 60;
+  if (d) return h ? `${d} d ${h} h` : `${d} d`;
+  if (h) return `${h} h ${m} min`;
+  if (m) return `${m} min ${String(sec).padStart(2, '0')} s`;
+  return `${sec} s`;
+}
+
+function renderFooter() {
+  const s = lastStatus;
+  const btn = $('#foot-sched');
+  const res = $('#foot-results');
+  btn.textContent = '';
+  res.textContent = '';
+  if (!s) return;
+  btn.append(svgIcon('icon', 'M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM8 4.5V8l2.5 1.5', true));
+  if (!s.rescan) {
+    btn.append(el('span', 'muted', 'No rescans scheduled\u00a0·\u00a0'), el('span', 'link', 'Set up…'));
+  } else if (s.state === 'running' && s.scheduled) {
+    btn.append(el('span', null, 'Rescanning\u00a0'), el('b', null, s.root), el('span', null, '\u00a0now…'));
+  } else if (s.next_rescan) {
+    const left = s.next_rescan - serverNow();
+    btn.append(el('span', null, 'Next rescan\u00a0'), el('b', null, fmtWhen(s.next_rescan)), el('span', 'muted', '\u00a0·\u00a0'));
+    btn.append(el('span', 'countdown', left > 1 ? `in ${fmtSpan(left)}` : 'starting…'));
+  } else if (s.state === 'running') {
+    btn.append(el('span', null, 'Next rescan:\u00a0'), el('b', null, `${s.rescan.replace(/^every /, '')} after this scan`));
+  } else {
+    btn.append(el('span', 'muted', 'Rescans start after the first scan'));
+  }
+  if (s.rescan) {
+    btn.append(el('span', 'muted', `\u00a0· ${s.rescan}${s.rescan_target ? ` · ${s.rescan_target}` : ''}`));
+  }
+  if (s.results_at) {
+    res.append(el('span', 'muted', `Results from ${fmtWhen(s.results_at)} · ${fmtSpan(serverNow() - s.results_at)} ago`));
+  }
+}
+$('#foot-sched').addEventListener('click', () => openSchedule());
+setInterval(renderFooter, 1000);
+
+// ---------- remembered view ----------
+// The folder and tab last looked at, per browser, restored when the page opens on the same results.
+const VIEW_KEY = 'kinsizebaz.view';
+function loadView() {
+  try { return JSON.parse(localStorage.getItem(VIEW_KEY)) || {}; } catch { return {}; }
+}
+function saveView(patch) {
+  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ ...loadView(), ...patch })); } catch { /* storage off */ }
+}
+/** The remembered folder (relative path) if it belongs to results for `root`. */
+const rememberedFolder = (root) => { const v = loadView(); return v.root === root ? v.rel || '' : ''; };
+
+// ---------- connection banner ----------
+const banner = $('#offline');
+let connected = true;
+let bannerTimer = null;
+
+function setConnected(ok) {
+  if (ok === connected) return;
+  connected = ok;
+  clearTimeout(bannerTimer);
+  banner.textContent = '';
+  if (!ok) {
+    const at = new Date().toLocaleTimeString();
+    banner.className = 'banner offline';
+    banner.append(el('b', null, 'Disconnected from the server'), ` since ${at}. Retrying…`);
+    banner.hidden = false;
+  } else {
+    banner.className = 'banner online';
+    banner.append(el('b', null, 'Reconnected.'));
+    bannerTimer = setTimeout(() => { banner.hidden = true; }, 3000);
+  }
+}
+
 // ---------- state ----------
 const treeEl = $('#tree');
 const emptyEl = $('#empty');
@@ -89,6 +176,7 @@ let rootName = '';
 let selected = '';
 let highlighted = null;
 let loadedId = null;
+let serverInstance = null; // changes when the server restarts
 let pollTimer = null;
 let activeTab = 'treemap';
 let detailToken = 0;
@@ -98,6 +186,7 @@ let liveData = null; // last /api/live tree
 let liveFocus = ''; // folder shown in the treemap
 const liveOpen = new Set(['']); // expanded folders in the live tree
 let liveBusy = false;
+let wantFocus = null; // remembered folder not yet in the live data
 
 // ---------- status & scanning ----------
 /** A scheduled rescan that keeps the previous results on screen until it is done. */
@@ -127,10 +216,6 @@ function renderStatus(s) {
     statusEl.append(el('span', 'err', `${s.scheduled ? 'Rescan' : 'Scan'} failed: ${s.error}`));
     if (s.has_results) statusEl.append(el('span', 'muted', resultsFrom));
   }
-  if (s.next_rescan && s.state !== 'running') {
-    statusEl.append(el('span', 'muted', ` · next rescan ${fmtWhen(s.next_rescan)}`));
-  }
-  if (s.rescan) tips.push(`Rescans ${s.rescan}`);
   statusEl.title = tips.join('\n');
   cancelBtn.hidden = s.state !== 'running';
 }
@@ -144,7 +229,15 @@ async function poll() {
     pollTimer = setTimeout(poll, 2000);
     return;
   }
+  if (serverInstance !== null && s.instance !== serverInstance && loadedId !== null) {
+    // The server restarted: the results on screen are gone, and scan ids start over.
+    clearResults(s.state === 'running' ? 'Scanning…' : 'The server restarted, so its results are gone. Scan again.');
+  }
+  serverInstance = s.instance;
+  lastStatus = s;
+  clockOffset = s.now_ms - Date.now();
   renderStatus(s);
+  renderFooter();
   if (s.state === 'running') {
     if (showingPrevious(s)) {
       // Keep the previous results; load them if this page has none yet.
@@ -158,12 +251,12 @@ async function poll() {
   }
   if (s.has_results && loadedId !== s.id) await showResults(s.id, s.root);
   // Keep polling slowly so scheduled rescans show up.
-  pollTimer = setTimeout(poll, 10000);
+  pollTimer = setTimeout(poll, 5000);
 }
 
 /** Load the results tree, keeping the folder that was selected (or focused in the live view). */
 async function showResults(id, root) {
-  const keep = liveData ? liveFocus : (loadedId != null && rootName === root ? selected : '');
+  const keep = liveData ? liveFocus : (loadedId != null && rootName === root ? selected : rememberedFolder(root));
   loadedId = id;
   rootName = root;
   liveData = null;
@@ -177,6 +270,7 @@ async function showResults(id, root) {
 }
 
 function clearResults(message) {
+  upRow.hidden = true;
   items.clear();
   treeEl.textContent = '';
   emptyEl.textContent = message;
@@ -192,14 +286,15 @@ function clearResults(message) {
   liveFocus = '';
   liveOpen.clear();
   liveOpen.add('');
+  wantFocus = null;
 }
 
-async function startScan(path) {
+async function startScan(path, { reuse = false } = {}) {
   try {
     await api('/api/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path }),
+      body: JSON.stringify({ path, reuse }),
     });
     clearResults('Scanning…');
     poll();
@@ -241,7 +336,15 @@ async function refreshLive() {
   try {
     const r = await api('/api/live?depth=3&limit=200');
     if (r.state !== 'running' && r.state !== 'idle') return; // final results are on their way
+    const first = !liveData;
     liveData = annotateLoose(r.tree);
+    if (first && !liveFocus) wantFocus = rememberedFolder(rootName) || null;
+    // Go to the remembered folder as soon as the scan has reached it.
+    if (wantFocus && liveFind(wantFocus)) {
+      liveFocus = wantFocus;
+      wantFocus = null;
+      for (let p = parentOf(liveFocus); ; p = parentOf(p)) { liveOpen.add(p); if (!p) break; }
+    }
     if (!liveFind(liveFocus)) liveFocus = '';
     renderLive();
   } catch (e) {
@@ -254,6 +357,7 @@ async function refreshLive() {
 function liveRow(node, rel, depth, parentSize, out) {
   const row = el('div', 'row live');
   row.setAttribute('role', 'treeitem');
+  row.dataset.rel = rel;
   if (rel === liveFocus) row.classList.add('selected');
   const name = el('div', 'name');
   name.style.paddingLeft = `${depth * 16}px`;
@@ -314,6 +418,8 @@ function liveRow(node, rel, depth, parentSize, out) {
 
 function renderLive() {
   if (!liveData) return;
+  updateUpRow();
+  saveView({ root: rootName, rel: liveFocus });
   const root = { ...liveData, name: rootName };
   const frag = document.createDocumentFragment();
   liveRow(root, '', 0, null, frag);
@@ -375,6 +481,7 @@ function makeItem(node, rel, depth, parentSize) {
 
   const it = { node, rel, depth, row, kids, chev, loaded: false, open: false };
   items.set(rel, it);
+  if (node.dir) row.dataset.rel = rel;
 
   if (node.dir) {
     row.addEventListener('click', () => select(rel));
@@ -465,8 +572,58 @@ function highlight(rel) {
   }
 }
 
+// ---------- ".." row ----------
+const upRow = $('#up-row');
+/** Absolute parent of an absolute path ("/usr/lib" -> "/usr", "/usr" -> "/"); null for "/". */
+const absParent = (p) => (p === '/' || !p ? null : p.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/');
+
+function updateUpRow() {
+  const live = !!liveData;
+  const cur = live ? liveFocus : selected;
+  const showing = live || loadedId != null;
+  const outside = !cur && absParent(rootName);
+  upRow.hidden = !showing || !rootName || (!cur && !outside);
+  if (upRow.hidden) return;
+  const name = el('div', 'name');
+  const label = el('span', 'label', '..');
+  name.append(svgIcon('icon up-icon', 'M8 13V3M3.5 7.5 8 3l4.5 4.5', true), label);
+  if (cur) {
+    const p = parentOf(cur);
+    name.append(el('span', 'muted', p ? p.split('/').pop() : rootName));
+    upRow.title = 'Up to the parent folder (Backspace)';
+  } else {
+    name.append(el('span', 'muted', `${outside} — scan parent folder`));
+    upRow.title = `Scan ${outside}, reusing what has been scanned of ${rootName}`;
+  }
+  upRow.replaceChildren(name);
+}
+
+function goUp() {
+  const cur = liveData ? liveFocus : selected;
+  if (cur) {
+    if (liveData) { liveFocus = parentOf(liveFocus); renderLive(); } else select(parentOf(selected));
+    return;
+  }
+  const parent = absParent(rootName);
+  if (parent) scanUp(parent);
+}
+
+/** Scan `parent` (which contains the current scan's folder), carrying on from the current scan,
+ *  and keep looking at the folder we came from. */
+async function scanUp(parent) {
+  const from = rootName.replace(/\/+$/, '');
+  const rel = from.slice(parent.length).replace(/^\/+/, '');
+  saveView({ root: parent, rel });
+  pathInput.value = parent;
+  await startScan(parent, { reuse: true });
+}
+upRow.addEventListener('click', goUp);
+upRow.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goUp(); } });
+
 async function select(rel) {
   selected = rel;
+  updateUpRow();
+  saveView({ root: rootName, rel });
   try { await reveal(rel); } catch (e) { console.error(e); }
   highlight(rel);
   renderDetail();
@@ -507,6 +664,7 @@ function renderCrumbs(info, at = selected, pick = select) {
 for (const btn of document.querySelectorAll('.tabs button')) {
   btn.addEventListener('click', () => {
     activeTab = btn.dataset.tab;
+    saveView({ tab: activeTab });
     for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b === btn));
     for (const t of ['treemap', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
     if (liveData) renderLive();
@@ -696,6 +854,8 @@ function drawTreemap() {
   ctx.clearRect(0, 0, W, H);
   ctx.textBaseline = 'top';
   hits = [];
+  hovered = null;
+  hoverBox.hidden = true;
   if (!tmData) return;
   const { data, rel } = tmData;
   const dark = isDark();
@@ -710,6 +870,7 @@ function drawTreemap() {
     return;
   }
   drawLevel(ctx, data, rel, 0, 0, W, H, 0, 0, dark);
+  if (mouseAt) showHover(hitAt(mouseAt));
 }
 
 function hitAt(e) {
@@ -722,8 +883,28 @@ function hitAt(e) {
   return null;
 }
 
+const hoverBox = el('div', 'tm-hover');
+hoverBox.hidden = true;
+canvas.parentElement.append(hoverBox);
+let hovered = null;
+let mouseAt = null; // last pointer position over the canvas, to restore the highlight after a redraw
+
+function showHover(h) {
+  if (h === hovered) return;
+  hovered = h;
+  if (!h) { hoverBox.hidden = true; return; }
+  hoverBox.style.left = `${canvas.offsetLeft + h.x}px`;
+  hoverBox.style.top = `${canvas.offsetTop + h.y}px`;
+  hoverBox.style.width = `${h.w}px`;
+  hoverBox.style.height = `${h.h}px`;
+  hoverBox.classList.toggle('other', !!h.other);
+  hoverBox.hidden = false;
+}
+
 canvas.addEventListener('mousemove', (e) => {
+  mouseAt = { clientX: e.clientX, clientY: e.clientY };
   const h = hitAt(e);
+  showHover(h);
   if (!h) { tip.hidden = true; return; }
   tip.textContent = '';
   tip.append(el('div', null, h.other ? h.node.name : h.rel || rootName));
@@ -739,7 +920,7 @@ canvas.addEventListener('mousemove', (e) => {
   tip.style.left = `${Math.max(0, left)}px`;
   tip.style.top = `${Math.max(0, top)}px`;
 });
-canvas.addEventListener('mouseleave', () => { tip.hidden = true; });
+canvas.addEventListener('mouseleave', () => { tip.hidden = true; mouseAt = null; showHover(null); });
 canvas.addEventListener('click', (e) => {
   const h = hitAt(e);
   if (!h || h.other) return;
@@ -761,6 +942,7 @@ const pickerPath = $('#picker-path');
 const pickerOk = $('#picker-ok');
 const pickItems = new Map(); // absolute path -> picker item
 let pickChosen = null;
+let pickOnChoose = null;
 
 const childPath = (dir, name) => (dir.endsWith('/') ? dir : `${dir}/`) + name;
 
@@ -829,9 +1011,13 @@ function pickToggle(it) {
   }
 }
 
-async function openPicker() {
+/** Show the folder picker, opened at `initial`; `onChoose(path)` runs when the user confirms. */
+async function openPicker({ initial = pathInput.value, title = 'Choose a folder to scan', okLabel = 'Scan', onChoose } = {}) {
   pickItems.clear();
   pickChosen = null;
+  pickOnChoose = onChoose || ((path) => { pathInput.value = path; startScan(path); });
+  $('#picker-title').textContent = title;
+  pickerOk.textContent = okLabel;
   pickerTree.textContent = '';
   pickerPath.textContent = '';
   pickerOk.disabled = true;
@@ -846,7 +1032,7 @@ async function openPicker() {
   for (const d of tops) pickerTree.append(pickItem(d, 0));
 
   // Open the tree at the folder in the path box, as far as it exists.
-  const target = pathInput.value.trim().replace(/(.)\/+$/, '$1');
+  const target = initial.trim().replace(/(.)\/+$/, '$1');
   const top = tops
     .filter((t) => target === t.path || target.startsWith(childPath(t.path, '')))
     .sort((a, b) => b.path.length - a.path.length)[0];
@@ -866,17 +1052,185 @@ async function openPicker() {
   await pickExpand(it);
 }
 
-$('#browse-btn').addEventListener('click', openPicker);
+$('#browse-btn').addEventListener('click', () => openPicker());
 $('#picker-cancel').addEventListener('click', () => picker.close());
 picker.addEventListener('click', (e) => { if (e.target === picker) picker.close(); }); // backdrop
 pickerOk.addEventListener('click', () => {
   if (!pickChosen) return;
   picker.close();
-  pathInput.value = pickChosen.path;
-  startScan(pickChosen.path);
+  pickOnChoose(pickChosen.path);
 });
 picker.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && pickChosen && e.target.tagName !== 'BUTTON') { e.preventDefault(); pickerOk.click(); }
+});
+
+// ---------- schedule ----------
+const sched = $('#sched');
+const schedErr = $('#sched-err');
+const schedKind = () => (document.querySelector('input[name="sched-kind"]:checked') || {}).value;
+const setKind = (v) => {
+  document.querySelector(`input[name="sched-kind"][value="${v}"]`).checked = true;
+  $('#sched-startup').disabled = v === 'off';
+};
+
+let schedCfg = null;
+function renderScheduleInfo(c) {
+  schedCfg = c;
+  const info = $('#sched-info');
+  info.textContent = '';
+  const lines = [];
+  if (c.label) {
+    lines.push(c.next_rescan ? `Next rescan ${fmtWhen(c.next_rescan)}` : (c.target ? 'Next rescan after the current scan' : 'Waiting for a first scan'));
+  }
+  const target = $('#sched-path').value.trim() || (c.locked ? c.target : rootName) || c.target;
+  if (target) lines.push(`Rescans ${target}`);
+  lines.push(c.locked ? 'Set on the command line' : c.settings_path ? `Saved in ${c.settings_path}` : 'Not saved: changes last until the server restarts');
+  for (const l of lines) info.append(el('div', null, l));
+  // Scanning at startup only applies while a schedule is on.
+  $('#sched-startup').disabled = schedKind() === 'off';
+  $('#sched-now').disabled = !c.target;
+  $('#sched-now').title = c.target ? `Rescan ${c.target} now, keeping the current results until it finishes` : 'Scan a folder first';
+}
+
+/** Open the schedule dialog, optionally with the folder field set to `path`. */
+async function openSchedule({ path } = {}) {
+  schedErr.textContent = '';
+  let c;
+  try {
+    c = await api('/api/schedule');
+  } catch (e) {
+    statusEl.textContent = '';
+    statusEl.append(el('span', 'err', e.message));
+    return;
+  }
+  const spec = c.rescan || '';
+  if (!spec) {
+    setKind('off');
+  } else if (spec.includes(':')) {
+    setKind('daily');
+    $('#sched-time').value = spec;
+  } else {
+    setKind('every');
+    $('#sched-n').value = spec.slice(0, -1);
+    $('#sched-unit').value = spec.slice(-1);
+  }
+  $('#sched-path').value = path ?? c.path ?? '';
+  $('#sched-startup').checked = c.scan_at_startup;
+  // Choosing a folder for rescans implies wanting a schedule.
+  if (path && !spec) setKind('daily');
+  $('#sched-locked').hidden = !c.locked;
+  $('#sched-fields').disabled = c.locked;
+  $('#sched-save').hidden = c.locked;
+  renderScheduleInfo(c);
+  if (!sched.open) sched.showModal();
+}
+
+function scheduleSpec() {
+  const kind = schedKind();
+  if (kind === 'daily') return $('#sched-time').value;
+  if (kind === 'every') return `${$('#sched-n').value}${$('#sched-unit').value}`;
+  return null;
+}
+
+$('#sched-btn').addEventListener('click', () => openSchedule());
+$('#sched-cancel').addEventListener('click', () => sched.close());
+sched.addEventListener('click', (e) => { if (e.target === sched) sched.close(); });
+// Editing a field selects its option.
+$('#sched-time').addEventListener('input', () => setKind('daily'));
+for (const r of document.querySelectorAll('input[name="sched-kind"]')) {
+  r.addEventListener('change', () => schedCfg && renderScheduleInfo(schedCfg));
+}
+$('#sched-path').addEventListener('input', () => schedCfg && renderScheduleInfo(schedCfg));
+for (const id of ['#sched-n', '#sched-unit']) $(id).addEventListener('input', () => setKind('every'));
+$('#sched-browse').addEventListener('click', () => openPicker({
+  initial: $('#sched-path').value || rootName || pathInput.value,
+  title: 'Choose a folder to rescan',
+  okLabel: 'Choose',
+  onChoose: (p) => { $('#sched-path').value = p; },
+}));
+$('#sched-save').addEventListener('click', async () => {
+  schedErr.textContent = '';
+  try {
+    const c = await api('/api/schedule', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rescan: scheduleSpec(), path: $('#sched-path').value, scan_at_startup: $('#sched-startup').checked }),
+    });
+    renderScheduleInfo(c);
+    sched.close();
+    poll();
+  } catch (e) {
+    schedErr.textContent = e.message;
+  }
+});
+$('#sched-now').addEventListener('click', async () => {
+  schedErr.textContent = '';
+  try {
+    await api('/api/rescan', { method: 'POST' });
+    sched.close();
+    poll();
+  } catch (e) {
+    schedErr.textContent = e.message;
+  }
+});
+
+// ---------- folder context menu ----------
+const ctx = $('#ctx');
+const absPath = (rel) => (rel ? childPath(rootName, rel) : rootName);
+
+function closeMenu() {
+  ctx.hidden = true;
+}
+
+function openMenu(x, y, path) {
+  const entries = [
+    ['Scan this folder', () => { pathInput.value = path; startScan(path); }],
+    ['Set as scan folder', () => { pathInput.value = path; pathInput.focus(); }],
+    ['Rescan this folder on a schedule…', () => openSchedule({ path })],
+  ];
+  if (navigator.clipboard) entries.push(['Copy path', () => navigator.clipboard.writeText(path)]);
+  ctx.textContent = '';
+  const head = el('div', 'ctx-head', path);
+  head.title = path;
+  ctx.append(head);
+  for (const [label, action] of entries) {
+    const b = el('button', null, label);
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.addEventListener('click', () => { closeMenu(); action(); });
+    ctx.append(b);
+  }
+  ctx.hidden = false;
+  const r = ctx.getBoundingClientRect();
+  ctx.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
+  ctx.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+  ctx.querySelector('button').focus();
+}
+
+treeEl.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('.row');
+  if (!row || row.dataset.rel === undefined || !rootName) return; // files: keep the browser menu
+  e.preventDefault();
+  openMenu(e.clientX, e.clientY, absPath(row.dataset.rel));
+});
+canvas.addEventListener('contextmenu', (e) => {
+  const h = hitAt(e);
+  if (!h || !rootName) return;
+  e.preventDefault();
+  tip.hidden = true;
+  openMenu(e.clientX, e.clientY, absPath(h.other || h.node.dir ? h.rel : parentOf(h.rel)));
+});
+document.addEventListener('pointerdown', (e) => { if (!ctx.hidden && !ctx.contains(e.target)) closeMenu(); });
+window.addEventListener('blur', closeMenu);
+window.addEventListener('resize', closeMenu);
+$('main').addEventListener('scroll', closeMenu, true);
+ctx.addEventListener('keydown', (e) => {
+  const buttons = [...ctx.querySelectorAll('button')];
+  const i = buttons.indexOf(document.activeElement);
+  if (e.key === 'Escape') { e.preventDefault(); closeMenu(); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); buttons[(i + 1) % buttons.length].focus(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); buttons[(i - 1 + buttons.length) % buttons.length].focus(); }
+  else if (e.key === 'Tab') closeMenu();
 });
 
 // ---------- init ----------
@@ -889,7 +1243,10 @@ picker.addEventListener('keydown', (e) => {
       o.value = r;
       dl.append(o);
     }
-    pathInput.value = config.roots[0] || '';
+    pathInput.value = config.last_scanned || config.roots[0] || '';
+    const tab = loadView().tab;
+    const tabBtn = tab && document.querySelector(`.tabs button[data-tab="${tab}"]`);
+    if (tabBtn) tabBtn.click();
     const s = await api('/api/status');
     if (s.root) pathInput.value = s.root;
     if (s.state === 'running' && !showingPrevious(s)) clearResults('Scanning…');

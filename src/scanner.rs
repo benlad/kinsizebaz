@@ -19,6 +19,7 @@ const PSEUDO_FS: &[&str] = &[
 ];
 
 /// One file or directory. Directory totals include the whole subtree.
+#[derive(Clone)]
 pub struct Node {
     pub name: Box<str>,
     pub is_dir: bool,
@@ -32,8 +33,14 @@ pub struct Node {
     pub dirs: u64,
     /// Modification time (unix seconds); for directories, the newest in the subtree.
     pub mtime: i64,
+    /// Files: when last used, the later of access and modification time (unix seconds).
+    /// Access times are only as fresh as the mount allows (relatime: about once a day; noatime: never).
+    pub used: i64,
     /// Directory could not be (fully) read.
     pub error: bool,
+    /// The whole subtree was scanned (false where a cancelled scan stopped early).
+    /// Unreadable folders count as complete: scanning them again would give the same result.
+    pub complete: bool,
     /// Children, sorted by size descending.
     pub children: Vec<Node>,
 }
@@ -104,6 +111,8 @@ pub struct ScanOptions {
 }
 
 struct Ctx<'a> {
+    /// An earlier result for a folder inside this scan: its complete subtrees are reused.
+    reuse: Option<(&'a Path, &'a Node)>,
     opts: &'a ScanOptions,
     progress: &'a Progress,
     root_dev: u64,
@@ -170,9 +179,18 @@ fn mtime_of(md: &Metadata) -> i64 {
 }
 
 /// Scan `root` recursively. Returns a partial tree if cancelled.
+#[cfg(test)]
 pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> std::io::Result<Node> {
+    scan_reusing(root, opts, progress, None)
+}
+
+/// Like `scan`, but where `reuse` (the path of an earlier scan's root, and its result) lies
+/// inside `root`, the complete parts of that result are taken over instead of read again.
+/// Hard links between the reused part and the rest are not matched up.
+pub fn scan_reusing(root: &Path, opts: &ScanOptions, progress: &Progress, reuse: Option<(&Path, &Node)>) -> std::io::Result<Node> {
     let md = fs::metadata(root)?;
     let ctx = Ctx {
+        reuse,
         opts,
         progress,
         root_dev: md.dev(),
@@ -182,43 +200,117 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> std::io::Re
     let name: Box<str> = root.to_string_lossy().into();
     if md.is_dir() {
         let live = &*progress.live;
-        Ok(scan_dir(&ctx, root, name, mtime_of(&md), 0, &[live]))
+        let prev = reuse.filter(|(p, _)| *p == root).map(|(_, n)| n);
+        Ok(scan_dir(&ctx, root, name, mtime_of(&md), 0, &[live], prev))
     } else {
         let (size, allocated) = ctx.file_sizes(&md);
-        Ok(file_node(name, size, allocated, mtime_of(&md)))
+        Ok(file_node(name, size, allocated, &md))
     }
 }
 
-fn file_node(name: Box<str>, size: u64, allocated: u64, mtime: i64) -> Node {
-    Node { name, is_dir: false, size, allocated, files: 0, dirs: 0, mtime, error: false, children: Vec::new() }
+fn file_node(name: Box<str>, size: u64, allocated: u64, md: &Metadata) -> Node {
+    let mtime = mtime_of(md);
+    let used = mtime.max(md.atime());
+    Node { name, is_dir: false, size, allocated, files: 0, dirs: 0, mtime, used, error: false, complete: true, children: Vec::new() }
 }
 
 /// `live` holds the live nodes of the ancestors and, while `depth <= LIVE_DEPTH`, of this folder too
 /// (then it is the last element).
-fn scan_dir(ctx: &Ctx, path: &Path, name: Box<str>, mtime: i64, depth: usize, live: &[&LiveDir]) -> Node {
+/// `prev` is this folder in an earlier result, if any: reused as is when complete.
+fn scan_dir<'a>(
+    ctx: &Ctx<'a>,
+    path: &Path,
+    name: Box<str>,
+    mtime: i64,
+    depth: usize,
+    live: &[&LiveDir],
+    prev: Option<&'a Node>,
+) -> Node {
     let own_live = (depth <= LIVE_DEPTH).then(|| live[live.len() - 1]);
-    let node = scan_dir_inner(ctx, path, name, mtime, depth, live, own_live);
+    let node = match prev {
+        Some(old) if old.is_dir && old.complete => graft(ctx, old, name, depth, live, own_live),
+        _ => scan_dir_inner(ctx, path, name, mtime, depth, live, own_live, prev),
+    };
     if let Some(l) = own_live {
         l.done.store(true, Relaxed);
     }
     node
 }
 
-fn scan_dir_inner(
-    ctx: &Ctx,
+/// Take over an earlier, complete result for a folder, counting it in the progress and live totals.
+fn graft(ctx: &Ctx, old: &Node, name: Box<str>, depth: usize, live: &[&LiveDir], own_live: Option<&LiveDir>) -> Node {
+    let mut node = old.clone();
+    node.name = name;
+    let p = ctx.progress;
+    p.dirs.fetch_add(1 + node.dirs, Relaxed);
+    p.files.fetch_add(node.files, Relaxed);
+    p.bytes.fetch_add(node.size, Relaxed);
+    // The parent already counted this folder itself; add what is inside it.
+    for l in live {
+        l.size.fetch_add(node.size, Relaxed);
+        l.allocated.fetch_add(node.allocated, Relaxed);
+        l.files.fetch_add(node.files, Relaxed);
+        l.dirs.fetch_add(node.dirs, Relaxed);
+    }
+    if let Some(l) = own_live {
+        fill_live(&node, l, depth);
+    }
+    node
+}
+
+/// Live nodes for the subfolders of a finished `node`, down to `LIVE_DEPTH`.
+fn fill_live(node: &Node, live: &LiveDir, depth: usize) {
+    if depth >= LIVE_DEPTH {
+        return;
+    }
+    let kids: Vec<Arc<LiveDir>> = node
+        .children
+        .iter()
+        .filter(|c| c.is_dir)
+        .map(|c| {
+            let l = LiveDir::new(c.name.clone());
+            l.size.store(c.size, Relaxed);
+            l.allocated.store(c.allocated, Relaxed);
+            l.files.store(c.files, Relaxed);
+            l.dirs.store(c.dirs, Relaxed);
+            l.done.store(true, Relaxed);
+            fill_live(c, &l, depth + 1);
+            Arc::new(l)
+        })
+        .collect();
+    live.children.lock().unwrap().extend(kids);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_dir_inner<'a>(
+    ctx: &Ctx<'a>,
     path: &Path,
     name: Box<str>,
     mtime: i64,
     depth: usize,
     live: &[&LiveDir],
     own_live: Option<&LiveDir>,
+    prev: Option<&'a Node>,
 ) -> Node {
     let p = ctx.progress;
     p.dirs.fetch_add(1, Relaxed);
     if let Ok(mut cur) = p.current.try_lock() {
         *cur = path.to_string_lossy().into_owned();
     }
-    let mut node = Node { name, is_dir: true, size: 0, allocated: 0, files: 0, dirs: 0, mtime, error: false, children: Vec::new() };
+    let mut node =
+        Node {
+            name,
+            is_dir: true,
+            size: 0,
+            allocated: 0,
+            files: 0,
+            dirs: 0,
+            mtime,
+            used: 0,
+            error: false,
+            complete: false,
+            children: Vec::new(),
+        };
     if p.cancel.load(Relaxed) {
         return node;
     }
@@ -227,6 +319,7 @@ fn scan_dir_inner(
         Ok(rd) => rd,
         Err(_) => {
             node.error = true;
+            node.complete = true;
             p.errors.fetch_add(1, Relaxed);
             return node;
         }
@@ -260,7 +353,7 @@ fn scan_dir_inner(
             own_size += size;
             own_alloc += allocated;
             own_files += 1;
-            node.children.push(file_node(child_name, size, allocated, mtime_of(&md)));
+            node.children.push(file_node(child_name, size, allocated, &md));
         }
     }
 
@@ -281,18 +374,35 @@ fn scan_dir_inner(
         _ => vec![None; subdirs.len()],
     };
 
-    let sub: Vec<Node> = subdirs
-        .into_par_iter()
-        .zip(sub_live)
-        .map(|((path, name, mtime), sl)| match &sl {
+    // Earlier results for the subfolders: the reused scan's root, or this folder's old children.
+    let old_dirs: HashMap<&str, &'a Node> =
+        prev.map(|n| n.children.iter().filter(|c| c.is_dir).map(|c| (&*c.name, c)).collect()).unwrap_or_default();
+    let old_for = |path: &Path, name: &str| -> Option<&'a Node> {
+        match ctx.reuse {
+            Some((rp, rn)) if rp == path => Some(rn),
+            _ => old_dirs.get(name).copied(),
+        }
+    };
+
+    let visit = |((path, name, mtime), sl): ((PathBuf, Box<str>, i64), Option<Arc<LiveDir>>)| {
+        let old = old_for(&path, &name);
+        match &sl {
             Some(sl) => {
                 let chain: Vec<&LiveDir> = live.iter().copied().chain([&**sl]).collect();
-                scan_dir(ctx, &path, name, mtime, depth + 1, &chain)
+                scan_dir(ctx, &path, name, mtime, depth + 1, &chain, old)
             }
-            None => scan_dir(ctx, &path, name, mtime, depth + 1, live),
-        })
-        .collect();
+            None => scan_dir(ctx, &path, name, mtime, depth + 1, live, old),
+        }
+    };
+    // Take over finished subfolders first (instant), so they don't queue behind ones being read.
+    let (reused, to_scan): (Vec<_>, Vec<_>) = subdirs
+        .into_iter()
+        .zip(sub_live)
+        .partition(|((path, name, _), _)| old_for(path, name).is_some_and(|o| o.is_dir && o.complete));
+    node.children.extend(reused.into_iter().map(visit));
+    let sub: Vec<Node> = to_scan.into_par_iter().map(visit).collect();
     node.children.extend(sub);
+    node.complete = !p.cancel.load(Relaxed) && node.children.iter().all(|c| c.complete);
 
     for c in &node.children {
         node.size += c.size;
@@ -347,6 +457,59 @@ pub fn top_files(node: &Node, limit: usize) -> Vec<FileHit> {
         .collect();
     out.sort_unstable_by(|a, b| b.size.cmp(&a.size));
     out
+}
+
+/// Upper ends of the age bands, in days since last use; older files fall in the last band.
+pub const AGE_BANDS_DAYS: [i64; 7] = [30, 91, 182, 365, 730, 1095, 1825];
+pub const AGE_LAYERS: usize = AGE_BANDS_DAYS.len() + 1;
+
+/// Bytes and file counts per age band.
+#[derive(Clone, Copy, Default, Serialize)]
+pub struct Layers {
+    pub bytes: [u64; AGE_LAYERS],
+    pub files: [u64; AGE_LAYERS],
+}
+
+impl Layers {
+    pub fn add(&mut self, o: &Layers) {
+        for i in 0..AGE_LAYERS {
+            self.bytes[i] += o.bytes[i];
+            self.files[i] += o.files[i];
+        }
+    }
+
+    fn add_file(&mut self, f: &Node, now: i64) {
+        let days = (now - f.used).max(0) / 86400;
+        let band = AGE_BANDS_DAYS.iter().take_while(|&&d| days >= d).count();
+        self.bytes[band] += f.size;
+        self.files[band] += 1;
+    }
+}
+
+/// Age layers of everything under `node`; `now` is unix seconds.
+pub fn age_layers(node: &Node, now: i64) -> Layers {
+    let mut l = Layers::default();
+    if node.is_dir {
+        for c in &node.children {
+            if c.is_dir {
+                l.add(&age_layers(c, now));
+            } else {
+                l.add_file(c, now);
+            }
+        }
+    } else {
+        l.add_file(node, now);
+    }
+    l
+}
+
+/// Age layers of the files directly in `node` (not in its subfolders).
+pub fn own_age_layers(node: &Node, now: i64) -> Layers {
+    let mut l = Layers::default();
+    for c in node.children.iter().filter(|c| !c.is_dir) {
+        l.add_file(c, now);
+    }
+    l
 }
 
 #[derive(Serialize)]
@@ -436,6 +599,92 @@ mod tests {
         assert_eq!(c.size.load(Relaxed), 40);
         assert!(c.children.lock().unwrap().is_empty());
         assert_eq!(live.find("a").unwrap().size.load(Relaxed), 60);
+    }
+
+    #[test]
+    fn reuses_complete_parts_of_an_earlier_scan() {
+        let root = std::env::temp_dir().join(format!("ksb-reuse-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("sub/done")).unwrap();
+        fs::create_dir_all(root.join("sub/partial")).unwrap();
+        fs::create_dir_all(root.join("other")).unwrap();
+        fs::write(root.join("sub/done/a"), vec![0u8; 100]).unwrap();
+        fs::write(root.join("sub/partial/b"), vec![0u8; 200]).unwrap();
+        fs::write(root.join("other/c"), vec![0u8; 400]).unwrap();
+        let fresh = scan(&root, &ScanOptions::default(), &Progress::default()).unwrap();
+
+        // An earlier scan of root/sub, where "done" finished and "partial" was cut short.
+        let mut old = scan(&root.join("sub"), &ScanOptions::default(), &Progress::default()).unwrap();
+        for c in &mut old.children {
+            match &*c.name {
+                "done" => c.size = 1_000_000, // marker: shows up only if reused
+                "partial" => {
+                    c.complete = false;
+                    c.size = 7;
+                }
+                _ => {}
+            }
+        }
+        old.complete = false;
+
+        let progress = Progress::default();
+        let sub = root.join("sub");
+        let tree = scan_reusing(&root, &ScanOptions::default(), &progress, Some((&sub, &old))).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(tree.complete);
+        assert_eq!(tree.find("sub/done").unwrap().size, 1_000_000, "complete part reused");
+        assert_eq!(tree.find("sub/partial").unwrap().size, 200, "incomplete part scanned again");
+        assert_eq!(tree.find("other").unwrap().size, 400);
+        assert_eq!(&*tree.find("sub").unwrap().name, "sub");
+        assert_eq!(tree.files, fresh.files);
+        assert_eq!(tree.dirs, fresh.dirs);
+        // Live totals and progress include the reused part.
+        assert_eq!(progress.live.size.load(Relaxed), tree.size);
+        assert_eq!(progress.live.find("sub/done").unwrap().size.load(Relaxed), 1_000_000);
+        assert_eq!(progress.files.load(Relaxed), tree.files);
+        assert_eq!(progress.dirs.load(Relaxed), tree.dirs + 1);
+    }
+
+    #[test]
+    fn cancelled_scan_is_incomplete() {
+        let root = std::env::temp_dir().join(format!("ksb-cancel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a")).unwrap();
+        let progress = Progress::default();
+        progress.cancel.store(true, Relaxed);
+        let tree = scan(&root, &ScanOptions::default(), &progress).unwrap();
+        let done = scan(&root, &ScanOptions::default(), &Progress::default()).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!tree.complete);
+        assert!(done.complete && done.children.iter().all(|c| c.complete));
+    }
+
+    #[test]
+    fn age_layers_by_last_use() {
+        let now = 1_000_000_000;
+        let f = |size, days_ago: i64| Node {
+            name: "f".into(),
+            is_dir: false,
+            size,
+            allocated: size,
+            files: 0,
+            dirs: 0,
+            mtime: 0,
+            used: now - days_ago * 86400,
+            error: false,
+            complete: true,
+            children: vec![],
+        };
+        let mut dir = f(0, 0);
+        dir.is_dir = true;
+        let mut sub = dir.clone();
+        sub.children = vec![f(5, 400), f(7, 4000)];
+        dir.children = vec![f(1, 0), f(2, 29), f(3, 30), sub, f(9, -5)];
+        let l = age_layers(&dir, now);
+        assert_eq!(l.bytes, [1 + 2 + 9, 3, 0, 0, 5, 0, 0, 7]);
+        assert_eq!(l.files.iter().sum::<u64>(), 6);
+        assert_eq!(own_age_layers(&dir, now).bytes, [12, 3, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]

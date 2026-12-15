@@ -28,6 +28,17 @@ Linux only: the build fails on other platforms by design.
 | `--exclude` | `KSB_EXCLUDE` | | Extra folders to skip |
 | `--one-file-system` | `KSB_ONE_FILE_SYSTEM` | off | Don't cross mount points |
 | `--scan` | `KSB_SCAN` | | Folder to scan at startup |
+| `--rescan` | `KSB_RESCAN` | | Rescan the last scanned folder daily at a local time (`03:00`) or at an interval after the last scan ended (`30m`, `6h`, `1d`). Overrides, and locks, the schedule set in the UI |
+| `--config` | `KSB_CONFIG` | `~/.config/kinsizebaz/settings.json` | Where settings changed in the UI are saved |
+
+Rescans can also be scheduled from the UI (**Schedule** button, the footer, or right-click a
+folder). That schedule is saved in the settings file. With **Scan at startup** (on by default), the
+server scans the schedule's folder, or the last scanned one, when it starts, so results are
+ready after a restart.
+
+During a scheduled rescan the previous results stay on screen until the new scan
+finishes, and are kept if it is cancelled or fails. Results are held in memory only,
+so a restart needs a new scan (combine `--scan` and `--rescan` for an always-current view).
 
 The UI can list every file name the server can read, so keep it on localhost
 or set `--roots` when exposing it.
@@ -51,6 +62,9 @@ The host's `/` is mounted read-only at `/host`; only `/host` may be scanned.
 | GET | `/api/status` | Progress counters and state |
 | GET | `/api/browse?path=/abs/dir` | Subfolders of a folder, for the folder picker (no path: starting points) |
 | GET | `/api/live?path=&depth=2&limit=200` | Folder totals so far while a scan runs (top 3 levels, folders only) |
+| GET | `/api/schedule` | Rescan schedule, next rescan time, where settings are saved |
+| PUT | `/api/schedule` `{"rescan": "03:00", "path": "/srv"}` | Change the schedule (`rescan: null` turns it off, `path: null` means last scanned folder) |
+| POST | `/api/rescan` | Rescan now, keeping current results until it finishes |
 | GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0` | Subtree, children sorted by size |
 | GET | `/api/top?path=&limit=100` | Largest files |
 | GET | `/api/extensions?path=&limit=100` | Size per file extension |

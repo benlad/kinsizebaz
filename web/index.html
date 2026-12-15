@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <div id="offline" class="banner" role="alert" hidden></div>
   <header class="bar">
     <div class="brand">KinSizeBaz</div>
     <form id="scan-form" class="scan-form">
@@ -17,6 +18,7 @@
       <button id="cancel-btn" type="button" hidden>Cancel</button>
     </form>
     <div id="status" class="status" aria-live="polite"></div>
+    <button id="sched-btn" type="button" title="Scheduled rescans">Schedule</button>
   </header>
 
   <main>
@@ -25,6 +27,7 @@
         <div>Name</div><div class="num">Size</div><div>% of parent</div>
         <div class="num c-alloc">On disk</div><div class="num">Files</div><div class="num">Folders</div><div>Modified</div>
       </div>
+      <div id="up-row" class="row up" role="button" tabindex="0" hidden></div>
       <div id="tree" role="tree"></div>
       <div id="empty" class="empty">Choose a folder and press <b>Scan</b>.</div>
     </section>
@@ -45,6 +48,11 @@
     </section>
   </main>
 
+  <footer class="footbar">
+    <button id="foot-sched" type="button" class="foot-sched" title="Scheduled rescans"></button>
+    <span id="foot-results" class="foot-results"></span>
+  </footer>
+
   <dialog id="picker" class="picker" aria-labelledby="picker-title">
     <div class="picker-head" id="picker-title">Choose a folder to scan</div>
     <div id="picker-tree" class="picker-tree" role="tree"></div>
@@ -54,6 +62,40 @@
       <button id="picker-ok" type="button" class="primary" disabled>Scan</button>
     </div>
   </dialog>
+
+  <dialog id="sched" class="dialog sched" aria-labelledby="sched-title">
+    <div class="picker-head" id="sched-title">Scheduled rescans</div>
+    <div class="sched-body">
+      <p id="sched-locked" class="note" hidden>This schedule is set with <code>--rescan</code> when the server starts, so it can't be changed here.</p>
+      <fieldset id="sched-fields">
+        <legend>Rescan</legend>
+        <label class="opt"><input type="radio" name="sched-kind" value="off"> Off</label>
+        <label class="opt"><input type="radio" name="sched-kind" value="daily"> Every day at
+          <input id="sched-time" type="time" value="03:00" aria-label="Time of day"></label>
+        <label class="opt"><input type="radio" name="sched-kind" value="every"> Every
+          <input id="sched-n" type="number" min="1" max="999" value="6" aria-label="Interval">
+          <select id="sched-unit" aria-label="Unit"><option value="m">minutes</option><option value="h" selected>hours</option><option value="d">days</option></select>
+          after the last scan ends</label>
+        <label class="opt check"><input id="sched-startup" type="checkbox" checked> Scan at startup
+          <span class="muted">so results are ready after the server restarts</span></label>
+        <label class="field" for="sched-path">Folder</label>
+        <div class="field-row">
+          <input id="sched-path" placeholder="Last scanned folder" autocomplete="off" spellcheck="false">
+          <button id="sched-browse" type="button">Browse…</button>
+        </div>
+      </fieldset>
+      <div id="sched-info" class="muted sched-info"></div>
+      <div id="sched-err" class="err" role="alert"></div>
+    </div>
+    <div class="picker-foot">
+      <button id="sched-now" type="button">Rescan now</button>
+      <span class="spacer"></span>
+      <button id="sched-cancel" type="button">Close</button>
+      <button id="sched-save" type="button" class="primary">Save</button>
+    </div>
+  </dialog>
+
+  <div id="ctx" class="ctx" role="menu" hidden></div>
 
   <script src="/app.js"></script>
 </body>

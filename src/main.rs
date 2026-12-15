@@ -36,8 +36,14 @@ pub struct Args {
 
     /// Rescan the last scanned folder on a schedule: a daily local time such as 03:00,
     /// or an interval after the previous scan finished, such as 30m, 6h or 1d.
+    /// Overrides (and locks) the schedule set in the UI.
     #[arg(long, env = "KSB_RESCAN", value_parser = schedule::parse)]
     pub rescan: Option<schedule::Schedule>,
+
+    /// Settings file for options changed in the UI.
+    /// [default: $XDG_CONFIG_HOME/kinsizebaz/settings.json or ~/.config/kinsizebaz/settings.json]
+    #[arg(long, env = "KSB_CONFIG")]
+    pub config: Option<PathBuf>,
 }
 
 impl Args {
@@ -52,9 +58,12 @@ impl Args {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    let state = Arc::new(web::AppState::new(args.clone()));
+    let settings_path = args.config.clone().or_else(schedule::default_settings_path);
+    let settings = settings_path.as_deref().map(schedule::Settings::load).unwrap_or_default();
+    let state = Arc::new(web::AppState::new(args.clone(), settings_path, &settings));
 
-    if let Some(path) = &args.scan {
+    // With a saved schedule and "scan at startup", scan now so results are there after a restart.
+    if let Some(path) = args.scan.clone().or_else(|| state.startup_scan_path()) {
         if let Err(e) = web::begin_scan(&state, path.clone(), false) {
             eprintln!("Could not start scan of {}: {}", path.display(), e.1);
         }
@@ -68,10 +77,10 @@ async fn main() {
         }
     };
     println!("KinSizeBaz listening on http://{}", args.bind);
-    if let Some(schedule) = args.rescan {
-        println!("Rescanning the last scanned folder {schedule}");
-        tokio::spawn(schedule::run(state.clone(), schedule));
+    if let Some(schedule) = state.schedule() {
+        println!("Rescanning {schedule}");
     }
+    tokio::spawn(schedule::run(state.clone()));
 
     axum::serve(listener, web::router(state.clone()))
         .with_graceful_shutdown(shutdown_signal())
