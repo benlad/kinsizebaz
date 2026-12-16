@@ -54,7 +54,9 @@ struct ScanSlot {
     tree_root: Option<String>,
     /// When the last scan ended, however it ended.
     last_finished: Option<SystemTime>,
-    /// The current (or last) scan was started by the schedule and keeps the previous results meanwhile.
+    /// The current (or last) scan was started by the schedule. Either way the previous results stay
+    /// available while a scan runs; a scheduled rescan shows only them, a manual scan shows live
+    /// totals where it can and the previous results elsewhere.
     scheduled: bool,
 }
 
@@ -329,10 +331,12 @@ struct StatusOut {
     errors: u64,
     elapsed_ms: u64,
     current: String,
-    /// Results can be browsed (during a scheduled rescan these are the previous ones).
+    /// Results can be browsed (while a scan runs, these are the previous ones).
     has_results: bool,
     /// Unix time the results were produced.
     results_at: Option<u64>,
+    /// The folder the results are a scan of (while a scan runs, it can differ from `root`).
+    results_root: Option<String>,
     /// The current (or last) scan was a scheduled rescan.
     scheduled: bool,
     /// The rescan schedule, e.g. "daily at 03:00".
@@ -367,6 +371,7 @@ async fn status(State(st): State<Shared>) -> Json<StatusOut> {
         current: if running { p.current.lock().map(|c| c.clone()).unwrap_or_default() } else { String::new() },
         has_results: s.tree.is_some(),
         results_at: s.tree_at.map(unix),
+        results_root: s.tree_root.clone(),
         scheduled: s.scheduled,
         rescan: st.schedule().map(|r| r.to_string()),
         next_rescan: st.next_rescan.lock().unwrap().map(unix),
@@ -414,7 +419,9 @@ async fn take_for_reuse(st: &Shared, path: &Path) -> Option<(PathBuf, Arc<Node>)
         }
     }
     let s = st.slot.read().unwrap();
-    if s.state == ScanState::Running || s.root.as_deref().map(PathBuf::from).as_deref() != Some(&*root) {
+    // The results must be of `root` (not previous results of another folder).
+    let of_root = |r: &Option<String>| r.as_deref().map(PathBuf::from).as_deref() == Some(&*root);
+    if s.state == ScanState::Running || !of_root(&s.root) || !of_root(&s.tree_root) {
         return None;
     }
     s.tree.clone().map(|t| (root, t))
@@ -458,12 +465,9 @@ fn start_scan_task(st: &Shared, path: PathBuf, keep_previous: bool, reuse: Optio
         s.progress = progress.clone();
         s.started = Instant::now();
         s.elapsed = Duration::ZERO;
+        // The previous results stay until this scan ends, so tabs that cannot show a scan in
+        // progress can show them meanwhile.
         s.scheduled = keep_previous;
-        if !keep_previous {
-            s.tree = None;
-            s.tree_at = None;
-            s.tree_root = None;
-        }
         s.id
     };
     st.wake.notify_one();
@@ -505,6 +509,12 @@ fn start_scan_task(st: &Shared, path: PathBuf, keep_previous: bool, reuse: Optio
             Err(e) => {
                 s.state = ScanState::Failed;
                 s.error = Some(e.to_string());
+                // A failed rescan keeps the previous results; a failed scan of a folder does not.
+                if !keep_previous {
+                    s.tree = None;
+                    s.tree_at = None;
+                    s.tree_root = None;
+                }
             }
         }
         drop(s);
@@ -1132,7 +1142,6 @@ struct ScatterOut {
 /// The folder's subfolders and files with their size, file count and when they were last used,
 /// for the Scatter view.
 async fn scatter(State(st): State<Shared>, Query(q): Query<ScatterQuery>) -> Result<Json<ScatterOut>, ApiError> {
-    use rayon::prelude::*;
     let tree = current_tree(&st)?;
     let limit = q.limit.unwrap_or(150).clamp(1, 1000);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
@@ -1140,8 +1149,9 @@ async fn scatter(State(st): State<Shared>, Query(q): Query<ScatterQuery>) -> Res
         let n = tree.find(&q.path).filter(|n| n.is_dir)?;
         let min_size = (n.size as f64 * q.min_frac.unwrap_or(0.0005).clamp(0.0, 1.0)) as u64;
         let shown: Vec<&Node> = n.children.iter().filter(|c| c.size > 0).take(limit).take_while(|c| c.size >= min_size).collect();
+        // Not on rayon's pool: a running scan keeps that busy, and this would wait for it to end.
         let items: Vec<ScatterItem> = shown
-            .par_iter()
+            .iter()
             .filter_map(|c| {
                 let used = scanner::last_use(c, now)?;
                 Some(ScatterItem { name: c.name.to_string(), dir: c.is_dir, size: c.size, files: if c.is_dir { c.files } else { 1 }, used })

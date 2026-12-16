@@ -240,10 +240,46 @@ let liveFocus = ''; // folder shown in the treemap
 const liveOpen = new Set(['']); // expanded folders in the live tree
 let liveBusy = false;
 let wantFocus = null; // remembered folder not yet in the live data
+// Tabs that cannot be drawn from live totals show the previous scan's results meanwhile, if any.
+const LIVE_TABS = new Set(['treemap', 'rings']);
+let prevFocus = ''; // folder shown in those tabs during a live scan
+let lastLiveFocus = ''; // liveFocus when prevFocus was last kept in step with it
+let prevShown = null; // what those tabs last drew: tab, folder and results
 
 // ---------- status & scanning ----------
 /** A scheduled rescan that keeps the previous results on screen until it is done. */
 const showingPrevious = (s) => s.scheduled && s.has_results;
+/** During a live scan, the previous results are of the folder being scanned (so folders match up). */
+const prevSameRoot = () => !!lastStatus && lastStatus.results_root === rootName;
+/** During a live scan, previous results that tabs not drawn live can show. */
+const livePrev = () => !!liveData && !!lastStatus && lastStatus.has_results;
+
+const viewNote = $('#view-note');
+const TAB_NAMES = { strata: 'Strata', scatter: 'Scatter', changes: 'Changes', history: 'History', ext: 'File types', top: 'Largest files' };
+
+/** The banner over the tabs: whether they show the scan in progress or the previous results. */
+function renderViewNote() {
+  const s = lastStatus;
+  let kind = null;
+  const text = [];
+  if (s && s.state === 'running' && showingPrevious(s) && !liveData) {
+    kind = 'prev';
+    text.push(el('b', null, 'Previous results'),
+      ` from ${fmtWhen(s.results_at)}. A rescan is running; they are replaced when it finishes.`);
+  } else if (liveData && LIVE_TABS.has(activeTab)) {
+    kind = 'live';
+    text.push(el('b', null, 'Live'), ': folder totals so far, growing as the scan runs. Files and full details appear when it finishes.');
+  } else if (livePrev()) {
+    kind = 'prev';
+    const of = prevSameRoot() ? '' : ` of ${s.results_root}`;
+    text.push(el('b', null, 'Previous scan'),
+      `: ${TAB_NAMES[activeTab]} shows the scan${of} from ${fmtWhen(s.results_at)}, as it can only be drawn from a finished scan. It updates when this scan finishes.`);
+  }
+  viewNote.hidden = !kind;
+  if (!kind) return;
+  viewNote.className = `view-note ${kind}`;
+  viewNote.replaceChildren(...text);
+}
 
 function renderStatus(s) {
   statusEl.textContent = '';
@@ -291,6 +327,7 @@ async function poll() {
   clockOffset = s.now_ms - Date.now();
   renderStatus(s);
   renderFooter();
+  renderViewNote();
   if (s.state === 'running') {
     if (showingPrevious(s)) {
       // Keep the previous results; load them if this page has none yet.
@@ -313,6 +350,8 @@ async function showResults(id, root) {
   loadedId = id;
   rootName = root;
   liveData = null;
+  prevShown = null;
+  renderViewNote();
   await loadHistoryInfo();
   await loadTree();
   if (keep) {
@@ -346,6 +385,10 @@ function clearResults(message) {
   liveOpen.clear();
   liveOpen.add('');
   wantFocus = null;
+  prevFocus = '';
+  lastLiveFocus = '';
+  prevShown = null;
+  renderViewNote();
 }
 
 async function startScan(path, { reuse = false } = {}) {
@@ -396,6 +439,8 @@ async function refreshLive() {
     const r = await api('/api/live?depth=3&limit=200');
     if (r.state !== 'running' && r.state !== 'idle') return; // final results are on their way
     const first = !liveData;
+    // The Changes tab compares the previous results with the history before them.
+    if (first && lastStatus && lastStatus.has_results) await loadHistoryInfo();
     liveData = annotateLoose(r.tree);
     if (first && !liveFocus) wantFocus = rememberedFolder(rootName) || null;
     // Go to the remembered folder as soon as the scan has reached it.
@@ -488,15 +533,34 @@ function renderLive() {
   treeEl.replaceChildren(frag);
   emptyEl.hidden = true;
 
+  // Picking a folder in the live view moves the tabs showing previous results there too.
+  if (liveFocus !== lastLiveFocus) {
+    lastLiveFocus = liveFocus;
+    prevFocus = prevSameRoot() ? liveFocus : '';
+  }
   const focus = liveFind(liveFocus) || liveData;
-  renderCrumbs(focus, liveFocus, (rel) => { liveFocus = rel; renderLive(); });
+  const usePrev = livePrev() && !LIVE_TABS.has(activeTab);
+  // Tabs showing previous results draw their own breadcrumbs.
+  if (!usePrev) renderCrumbs(focus, liveFocus, (rel) => { liveFocus = rel; renderLive(); });
   tmData = { data: { ...focus, name: liveFocus ? focus.name : rootName }, rel: liveFocus, live: true };
   rgData = tmData;
   if (activeTab === 'treemap') drawTreemap();
   if (activeTab === 'rings') drawRings();
+  $('.tree-pane').classList.remove('with-change');
+  renderViewNote();
+  if (usePrev) {
+    // Draw once per tab and folder, not on every live update.
+    const key = `${activeTab}|${prevFocus}|${lastStatus.results_at}`;
+    if (prevShown !== key) {
+      prevShown = key;
+      renderDetail();
+    }
+    return;
+  }
+  if (livePrev()) return; // a live tab: the others keep what they drew
+  prevShown = null;
   showStrata(null, '', 'Available when the scan finishes.');
   showHistoryMessage('Available when the scan finishes.');
-  $('.tree-pane').classList.remove('with-change');
   for (const id of ['#ext-table', '#top-table']) {
     const t = $(id);
     if (!t.dataset.waiting) {
@@ -687,6 +751,13 @@ upRow.addEventListener('click', goUp);
 upRow.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goUp(); } });
 
 async function select(rel) {
+  if (liveData) {
+    // A tab showing previous results moved to a folder: follow in the live view if it is there.
+    prevFocus = rel;
+    if (prevSameRoot() && liveFind(rel)) liveFocus = lastLiveFocus = rel;
+    renderLive();
+    return;
+  }
   selected = rel;
   updateUpRow();
   saveView({ root: rootName, rel });
@@ -733,9 +804,19 @@ for (const btn of document.querySelectorAll('.tabs button')) {
     saveView({ tab: activeTab });
     for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b === btn));
     for (const t of ['treemap', 'rings', 'strata', 'scatter', 'changes', 'history', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
-    if (liveData) renderLive();
-    else if (loadedId != null) renderDetail();
+    refreshDetail();
   });
+}
+
+/** Draw the selected tab again. */
+function refreshDetail() {
+  if (liveData) {
+    prevShown = null;
+    renderLive();
+  } else {
+    renderViewNote();
+    if (loadedId != null) renderDetail();
+  }
 }
 
 function headRow(table, cols) {
@@ -748,23 +829,24 @@ function headRow(table, cols) {
 
 async function renderDetail() {
   const token = ++detailToken;
-  const rel = selected;
+  // During a live scan this draws the previous results, at their own folder.
+  const rel = liveData ? prevFocus : selected;
   try {
     if (activeTab === 'strata') {
       const data = await api(`/api/strata?path=${encodeURIComponent(rel)}&limit=40&sub=12`);
       if (token !== detailToken) return;
-      renderCrumbs(data);
+      renderCrumbs(data, rel);
       showStrata(data, rel);
     } else if (activeTab === 'treemap') {
       const data = await api(nodeUrl(rel, '&depth=3&limit=300&min_frac=0.0005'));
       if (token !== detailToken) return;
-      renderCrumbs(data);
+      renderCrumbs(data, rel);
       tmData = { data, rel };
       drawTreemap();
     } else if (activeTab === 'rings') {
       const data = await api(nodeUrl(rel, `&depth=${RING_LEVELS}&limit=300&min_frac=0.002`));
       if (token !== detailToken) return;
-      renderCrumbs(data);
+      renderCrumbs(data, rel);
       rgData = { data, rel };
       drawRings();
     } else if (activeTab === 'scatter') {
@@ -773,7 +855,7 @@ async function renderDetail() {
         api(`/api/scatter?path=${encodeURIComponent(rel)}&limit=150`),
       ]);
       if (token !== detailToken) return;
-      renderCrumbs(info);
+      renderCrumbs(info, rel);
       scData = { data, rel };
       scHover = null;
       drawScatter();
@@ -781,7 +863,7 @@ async function renderDetail() {
     } else if (activeTab === 'changes') {
       const info = await api(nodeUrl(rel, '&depth=0'));
       if (token !== detailToken) return;
-      renderCrumbs(info);
+      renderCrumbs(info, rel);
       await renderChanges(rel, info, token);
     } else if (activeTab === 'history') {
       const [info, series] = await Promise.all([
@@ -789,7 +871,7 @@ async function renderDetail() {
         api(`/api/history?path=${encodeURIComponent(rel)}&parts=6`),
       ]);
       if (token !== detailToken) return;
-      renderCrumbs(info);
+      renderCrumbs(info, rel);
       hsData = { series, rel, info };
       hsHover = null;
       drawHistory();
@@ -801,7 +883,7 @@ async function renderDetail() {
         api(`/api/extensions?path=${encodeURIComponent(rel)}&limit=200`),
       ]);
       if (token !== detailToken) return;
-      renderCrumbs(info);
+      renderCrumbs(info, rel);
       const table = $('#ext-table');
       table.textContent = '';
       delete table.dataset.waiting;
@@ -821,7 +903,7 @@ async function renderDetail() {
         api(`/api/top?path=${encodeURIComponent(rel)}&limit=200`),
       ]);
       if (token !== detailToken) return;
-      renderCrumbs(info);
+      renderCrumbs(info, rel);
       const table = $('#top-table');
       table.textContent = '';
       delete table.dataset.waiting;
@@ -840,7 +922,15 @@ async function renderDetail() {
       table.append(tbody);
     }
   } catch (e) {
-    if (token === detailToken) crumbsEl.textContent = e.message;
+    if (token !== detailToken) return;
+    if (liveData && rel) {
+      // A folder new since the previous scan: show the nearest one it has.
+      prevFocus = parentOf(rel);
+      prevShown = null;
+      renderLive();
+      return;
+    }
+    crumbsEl.textContent = e.message;
   }
 }
 
@@ -1553,6 +1643,8 @@ function renderSinceSelect() {
 sinceSel.addEventListener('change', async () => {
   saveView({ since: sinceSel.value });
   renderSinceSelect();
+  // During a live scan the tree is live, with no Change column: just redraw the Changes tab.
+  if (liveData) { refreshDetail(); return; }
   // The tree's Change column is filled in as folders load: reload it where we are.
   const keep = selected;
   await loadTree();
@@ -1953,7 +2045,7 @@ $('#hist-save').addEventListener('click', async () => {
     });
     renderSinceSelect();
     histDlg.close();
-    if (loadedId != null) renderDetail();
+    refreshDetail();
   } catch (e) {
     $('#hist-err').textContent = e.message;
   }
@@ -2273,7 +2365,7 @@ stCanvas.addEventListener('mouseleave', () => { stMouse = null; core.hidden = tr
 stCanvas.addEventListener('click', (e) => {
   const r = stCanvas.getBoundingClientRect();
   const c = colAt(e.clientX - r.left);
-  if (!c || c.group || c.file || c.rel === selected) return;
+  if (!c || c.group || c.file || c.rel === (liveData ? prevFocus : selected)) return;
   stMouse = null;
   core.hidden = true;
   select(c.rel);

@@ -176,6 +176,12 @@ table.list .pct { min-width: 140px; }
 #tree .row.live { cursor: pointer; }
 .more .icon.file { margin-left: -20px; margin-right: 4px; }
 .live-note { padding: 10px 14px; font-size: 12px; }
+/* Banner over the tabs while a scan runs: live totals, or the previous scan's results */
+.view-note { padding: 6px 12px; font-size: 12px; border-bottom: 1px solid; }
+.view-note.live { background: #dcecfb; color: #123a5e; border-color: #9cc3e8; }
+.view-note.prev { background: #fdecc8; color: #5c3b00; border-color: #e8c26e; }
+:root[data-theme="dark"] .view-note.live { background: #15324d; color: #b9dcfb; border-color: #2a5680; }
+:root[data-theme="dark"] .view-note.prev { background: #4a3510; color: #ffdf9e; border-color: #7a5a1c; }
 table.list caption.empty { caption-side: top; }
 
 /* Folder picker */
