@@ -235,6 +235,17 @@ table.list caption.empty { caption-side: top; }
 .sched .note { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--hover); }
 .sched-info { font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
 .sched .err { color: var(--warn); min-height: 1em; }
+/* Settings dialog: one section per topic, scrolling if the window is short */
+.settings { max-height: 92vh; }
+.settings[open] { display: flex; flex-direction: column; }
+.settings-body { overflow: auto; gap: 0; padding-top: 4px; padding-bottom: 4px; }
+.settings-section { display: flex; flex-direction: column; gap: 10px; padding: 12px 0; }
+.settings-section + .settings-section { border-top: 1px solid var(--line); }
+.settings-section h3 { margin: 0; font-size: 14px; }
+.sched-info-row { align-items: flex-start; }
+.sched input#hist-folders { width: 100px; }
+.sched-info-row .sched-info { flex: 1; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .picker-foot .spacer { flex: 1; }
 button:disabled { opacity: .5; cursor: default; }
 

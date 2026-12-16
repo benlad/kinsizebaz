@@ -127,7 +127,7 @@ function renderFooter() {
     res.append(el('span', 'muted', `Results from ${fmtWhen(s.results_at)} · ${fmtSpan(serverNow() - s.results_at)} ago`));
   }
 }
-$('#foot-sched').addEventListener('click', () => openSchedule());
+$('#foot-sched').addEventListener('click', () => openSettings());
 setInterval(renderFooter, 1000);
 
 // ---------- remembered view ----------
@@ -2081,8 +2081,7 @@ function showHistoryMessage(text) {
   renderHistLegend();
 }
 
-// ---------- history settings ----------
-const histDlg = $('#hist-dlg');
+// ---------- history settings (a section of the Settings dialog) ----------
 function renderHistInfo() {
   const info = $('#hist-info');
   info.textContent = '';
@@ -2093,34 +2092,7 @@ function renderHistInfo() {
   }
   info.append(el('div', null, histInfo.dir ? `Saved in ${histInfo.dir}` : 'Kept in memory until the server restarts (there is no settings folder)'));
 }
-async function openHistorySettings() {
-  $('#hist-err').textContent = '';
-  await loadHistoryInfo();
-  if (!histInfo) return;
-  $('#hist-folders').value = histInfo.folders;
-  $('#hist-folders').max = histInfo.max_folders;
-  $('#hist-default').textContent = fmtNum(histInfo.default_folders);
-  renderHistInfo();
-  if (!histDlg.open) histDlg.showModal();
-}
-for (const b of document.querySelectorAll('.hist-settings-btn')) b.addEventListener('click', openHistorySettings);
-$('#hist-cancel').addEventListener('click', () => histDlg.close());
-histDlg.addEventListener('click', (e) => { if (e.target === histDlg) histDlg.close(); });
-$('#hist-save').addEventListener('click', async () => {
-  $('#hist-err').textContent = '';
-  try {
-    histInfo = await api('/api/history/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ folders: Number($('#hist-folders').value) }),
-    });
-    renderSinceSelect();
-    histDlg.close();
-    refreshDetail();
-  } catch (e) {
-    $('#hist-err').textContent = e.message;
-  }
-});
+for (const b of document.querySelectorAll('.hist-settings-btn')) b.addEventListener('click', () => openSettings({ section: 'history' }));
 
 // ---------- strata ----------
 // Folders as hills (width = size), file age as layers: recently used at the surface, data
@@ -2663,7 +2635,6 @@ picker.addEventListener('keydown', (e) => {
 });
 
 // ---------- schedule ----------
-const sched = $('#sched');
 const schedErr = $('#sched-err');
 const schedKind = () => (document.querySelector('input[name="sched-kind"]:checked') || {}).value;
 const setKind = (v) => {
@@ -2690,17 +2661,14 @@ function renderScheduleInfo(c) {
   $('#sched-now').title = c.target ? `Rescan ${c.target} now, keeping the current results until it finishes` : 'Scan a folder first';
 }
 
-/** Open the schedule dialog, optionally with the folder field set to `path`. */
-async function openSchedule({ path } = {}) {
-  schedErr.textContent = '';
-  let c;
-  try {
-    c = await api('/api/schedule');
-  } catch (e) {
-    statusEl.textContent = '';
-    statusEl.append(el('span', 'err', e.message));
-    return;
-  }
+// ---------- settings dialog ----------
+const settingsDlg = $('#settings');
+// What the dialog's sections held when it opened, so Save only sends what changed.
+let schedSaved = null;
+let histSaved = null;
+
+/** Fill the schedule section from /api/schedule's answer, optionally with the folder set to `path`. */
+function fillSchedule(c, path) {
   const spec = c.rescan || '';
   const weekly = /^(\w+)\s+(\d\d:\d\d)$/.exec(spec);
   if (!spec) {
@@ -2717,15 +2685,57 @@ async function openSchedule({ path } = {}) {
     $('#sched-n').value = spec.slice(0, -1);
     $('#sched-unit').value = spec.slice(-1);
   }
-  $('#sched-path').value = path ?? c.path ?? '';
+  $('#sched-path').value = c.path ?? '';
   $('#sched-startup').checked = c.scan_at_startup;
-  // Choosing a folder for rescans implies wanting a schedule.
-  if (path && !spec) setKind('daily');
+  schedSaved = c.locked ? null : scheduleBody();
+  if (path != null) {
+    $('#sched-path').value = path;
+    // Choosing a folder for rescans implies wanting a schedule.
+    if (!spec) setKind('daily');
+  }
   $('#sched-locked').hidden = !c.locked;
   $('#sched-fields').disabled = c.locked;
-  $('#sched-save').hidden = c.locked;
   renderScheduleInfo(c);
-  if (!sched.open) sched.showModal();
+}
+
+/** Open the Settings dialog at a section ('schedule' or 'history'); `path` sets the folder to rescan. */
+async function openSettings({ section = 'schedule', path } = {}) {
+  schedErr.textContent = '';
+  $('#hist-err').textContent = '';
+  const [c] = await Promise.all([
+    api('/api/schedule').catch((e) => e),
+    loadHistoryInfo(),
+  ]);
+  if (c instanceof Error) {
+    schedSaved = null;
+    $('#sched-fields').disabled = true;
+    $('#sched-now').disabled = true;
+    schedErr.textContent = `Could not load the schedule: ${c.message}`;
+  } else {
+    fillSchedule(c, path);
+  }
+  $('#hist-folders').disabled = !histInfo;
+  if (histInfo) {
+    $('#hist-folders').value = histInfo.folders;
+    $('#hist-folders').max = histInfo.max_folders;
+    $('#hist-default').textContent = fmtNum(histInfo.default_folders);
+    histSaved = histInfo.folders;
+  } else {
+    histSaved = null;
+    $('#hist-err').textContent = 'Could not load the history settings.';
+  }
+  renderHistInfo();
+  if (!settingsDlg.open) settingsDlg.showModal();
+  const target = section === 'history' ? $('#settings-hist') : $('#settings-sched');
+  target.scrollIntoView({ block: 'start' });
+  // Focus the section's first control, not the scrolling body.
+  const first = section === 'history' ? $('#hist-folders') : document.querySelector('input[name="sched-kind"]:checked');
+  (first && !first.disabled ? first : $('#settings-close')).focus({ focusVisible: false });
+}
+
+/** The schedule section as sent to PUT /api/schedule. */
+function scheduleBody() {
+  return JSON.stringify({ rescan: scheduleSpec(), path: $('#sched-path').value, scan_at_startup: $('#sched-startup').checked });
 }
 
 function scheduleSpec() {
@@ -2736,9 +2746,9 @@ function scheduleSpec() {
   return null;
 }
 
-$('#sched-btn').addEventListener('click', () => openSchedule());
-$('#sched-cancel').addEventListener('click', () => sched.close());
-sched.addEventListener('click', (e) => { if (e.target === sched) sched.close(); });
+$('#settings-btn').addEventListener('click', () => openSettings());
+$('#settings-close').addEventListener('click', () => settingsDlg.close());
+settingsDlg.addEventListener('click', (e) => { if (e.target === settingsDlg) settingsDlg.close(); });
 // Editing a field selects its option.
 $('#sched-time').addEventListener('input', () => setKind('daily'));
 for (const r of document.querySelectorAll('input[name="sched-kind"]')) {
@@ -2753,26 +2763,48 @@ $('#sched-browse').addEventListener('click', () => openPicker({
   okLabel: 'Choose',
   onChoose: (p) => { $('#sched-path').value = p; },
 }));
-$('#sched-save').addEventListener('click', async () => {
+
+/** Save the sections that changed; the dialog closes if all of them were saved. */
+$('#settings-save').addEventListener('click', async () => {
   schedErr.textContent = '';
-  try {
-    const c = await api('/api/schedule', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rescan: scheduleSpec(), path: $('#sched-path').value, scan_at_startup: $('#sched-startup').checked }),
-    });
-    renderScheduleInfo(c);
-    sched.close();
-    poll();
-  } catch (e) {
-    schedErr.textContent = e.message;
+  $('#hist-err').textContent = '';
+  let ok = true;
+  if (schedSaved !== null && scheduleBody() !== schedSaved) {
+    try {
+      const body = scheduleBody();
+      const c = await api('/api/schedule', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+      schedSaved = body;
+      renderScheduleInfo(c);
+      poll();
+    } catch (e) {
+      ok = false;
+      schedErr.textContent = e.message;
+    }
   }
+  const folders = Number($('#hist-folders').value);
+  if (histSaved !== null && folders !== histSaved) {
+    try {
+      histInfo = await api('/api/history/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folders }),
+      });
+      histSaved = folders;
+      renderHistInfo();
+      renderSinceSelect();
+      refreshDetail();
+    } catch (e) {
+      ok = false;
+      $('#hist-err').textContent = e.message;
+    }
+  }
+  if (ok) settingsDlg.close();
 });
 $('#sched-now').addEventListener('click', async () => {
   schedErr.textContent = '';
   try {
     await api('/api/rescan', { method: 'POST' });
-    sched.close();
+    settingsDlg.close();
     poll();
   } catch (e) {
     schedErr.textContent = e.message;
@@ -2791,7 +2823,7 @@ function openMenu(x, y, path) {
   const entries = [
     ['Scan this folder', () => { pathInput.value = path; startScan(path); }],
     ['Set as scan folder', () => { pathInput.value = path; pathInput.focus(); }],
-    ['Rescan this folder on a schedule…', () => openSchedule({ path })],
+    ['Rescan this folder on a schedule…', () => openSettings({ path })],
   ];
   if (navigator.clipboard) entries.push(['Copy path', () => navigator.clipboard.writeText(path)]);
   ctx.textContent = '';

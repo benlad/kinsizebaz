@@ -65,7 +65,7 @@ Linux only: the build fails on other platforms by design.
 | `--rescan` | `KSB_RESCAN` | | Rescan the last scanned folder daily at a local time (`03:00`), weekly on a day at a local time (`sun 03:00`), or at an interval after the last scan ended (`30m`, `6h`, `1d`). Overrides, and locks, the schedule set in the UI |
 | `--config` | `KSB_CONFIG` | `~/.config/kinsizebaz/settings.json` | Where settings changed in the UI are saved |
 
-Rescans can also be scheduled from the UI (**Schedule** button, the footer, or right-click a
+Rescans can also be scheduled from the UI (**Settings** button, the footer, or right-click a
 folder). That schedule is saved in the settings file. With **Scan at startup** (on by default), the
 server scans the schedule's folder, or the last scanned one, when it starts, so results are
 ready after a restart.
@@ -78,8 +78,8 @@ so a restart needs a new scan (combine `--scan` and `--rescan` for an always-cur
 
 After each complete scan, the server saves a summary of it: the sizes of its 10,000 largest
 folders (every folder's parent is always included). That is enough to show what changed, and
-how a folder grew, without keeping whole scans. Change the number in **History settings…**
-(Changes or History tab), from 100 to 100,000; 0 turns history off. More folders show changes in
+how a folder grew, without keeping whole scans. Change the number under **Scan history** in
+**Settings** (also opened by **History settings…** on the Changes and History tabs), from 100 to 100,000; 0 turns history off. More folders show changes in
 smaller folders, at about 40 bytes per folder per scan.
 
 - Summaries are saved in a `history` folder next to the settings file

@@ -28,7 +28,7 @@
       <button id="cancel-btn" type="button" hidden>Cancel</button>
     </form>
     <div id="status" class="status" aria-live="polite"></div>
-    <button id="sched-btn" type="button" title="Scheduled rescans">Schedule</button>
+    <button id="settings-btn" type="button" title="Scheduled rescans and scan history">Settings</button>
     <button id="theme-btn" type="button" class="theme-btn"></button>
   </header>
 
@@ -152,70 +152,68 @@
     </div>
   </dialog>
 
-  <dialog id="sched" class="dialog sched" aria-labelledby="sched-title">
-    <div class="picker-head" id="sched-title">Scheduled rescans</div>
-    <div class="sched-body">
-      <p id="sched-locked" class="note" hidden>This schedule is set with <code>--rescan</code> when the server starts, so it can't be changed here.</p>
-      <fieldset id="sched-fields">
-        <legend>Rescan</legend>
-        <label class="opt"><input type="radio" name="sched-kind" value="off"> Off</label>
-        <label class="opt"><input type="radio" name="sched-kind" value="daily"> Every day at
-          <input id="sched-time" type="time" value="03:00" aria-label="Time of day"></label>
-        <label class="opt"><input type="radio" name="sched-kind" value="weekly"> Every week on
-          <select id="sched-day" aria-label="Day of the week">
-            <option value="mon">Monday</option>
-            <option value="tue">Tuesday</option>
-            <option value="wed">Wednesday</option>
-            <option value="thu">Thursday</option>
-            <option value="fri">Friday</option>
-            <option value="sat">Saturday</option>
-            <option value="sun" selected>Sunday</option>
-          </select> at
-          <input id="sched-wtime" type="time" value="03:00" aria-label="Time of day"></label>
-        <label class="opt"><input type="radio" name="sched-kind" value="every"> Every
-          <input id="sched-n" type="number" min="1" max="999" value="6" aria-label="Interval">
-          <select id="sched-unit" aria-label="Unit"><option value="m">minutes</option><option value="h" selected>hours</option><option value="d">days</option></select>
-          after the last scan ends</label>
-        <label class="opt check"><input id="sched-startup" type="checkbox" checked> Scan at startup
-          <span class="muted">so results are ready after the server restarts</span></label>
-        <label class="field" for="sched-path">Folder</label>
-        <div class="field-row">
-          <input id="sched-path" placeholder="Last scanned folder" autocomplete="off" spellcheck="false">
-          <button id="sched-browse" type="button">Browse…</button>
+  <dialog id="settings" class="dialog sched settings" aria-labelledby="settings-title">
+    <div class="picker-head" id="settings-title">Settings</div>
+    <div class="sched-body settings-body">
+      <section id="settings-sched" class="settings-section" aria-labelledby="sched-title">
+        <h3 id="sched-title">Scheduled rescans</h3>
+        <p id="sched-locked" class="note" hidden>This schedule is set with <code>--rescan</code> when the server starts, so it can't be changed here.</p>
+        <fieldset id="sched-fields">
+          <legend class="visually-hidden">Rescan</legend>
+          <label class="opt"><input type="radio" name="sched-kind" value="off"> Off</label>
+          <label class="opt"><input type="radio" name="sched-kind" value="daily"> Every day at
+            <input id="sched-time" type="time" value="03:00" aria-label="Time of day"></label>
+          <label class="opt"><input type="radio" name="sched-kind" value="weekly"> Every week on
+            <select id="sched-day" aria-label="Day of the week">
+              <option value="mon">Monday</option>
+              <option value="tue">Tuesday</option>
+              <option value="wed">Wednesday</option>
+              <option value="thu">Thursday</option>
+              <option value="fri">Friday</option>
+              <option value="sat">Saturday</option>
+              <option value="sun" selected>Sunday</option>
+            </select> at
+            <input id="sched-wtime" type="time" value="03:00" aria-label="Time of day"></label>
+          <label class="opt"><input type="radio" name="sched-kind" value="every"> Every
+            <input id="sched-n" type="number" min="1" max="999" value="6" aria-label="Interval">
+            <select id="sched-unit" aria-label="Unit"><option value="m">minutes</option><option value="h" selected>hours</option><option value="d">days</option></select>
+            after the last scan ends</label>
+          <label class="opt check"><input id="sched-startup" type="checkbox" checked> Scan at startup
+            <span class="muted">so results are ready after the server restarts</span></label>
+          <label class="field" for="sched-path">Folder</label>
+          <div class="field-row">
+            <input id="sched-path" placeholder="Last scanned folder" autocomplete="off" spellcheck="false">
+            <button id="sched-browse" type="button">Browse…</button>
+          </div>
+        </fieldset>
+        <div class="field-row sched-info-row">
+          <div id="sched-info" class="muted sched-info"></div>
+          <button id="sched-now" type="button">Rescan now</button>
         </div>
-      </fieldset>
-      <div id="sched-info" class="muted sched-info"></div>
-      <div id="sched-err" class="err" role="alert"></div>
-    </div>
-    <div class="picker-foot">
-      <button id="sched-now" type="button">Rescan now</button>
-      <span class="spacer"></span>
-      <button id="sched-cancel" type="button">Close</button>
-      <button id="sched-save" type="button" class="primary">Save</button>
-    </div>
-  </dialog>
+        <div id="sched-err" class="err" role="alert"></div>
+      </section>
 
-  <dialog id="hist-dlg" class="dialog sched" aria-labelledby="hist-dlg-title">
-    <div class="picker-head" id="hist-dlg-title">Scan history</div>
-    <div class="sched-body">
-      <label class="opt">Keep the largest
-        <input id="hist-folders" type="number" min="0" max="100000" step="1000" aria-describedby="hist-help">
-        folders of each scan</label>
-      <div id="hist-help" class="muted note">
-        More folders show changes in smaller folders, but take more disk space (about 40 bytes per
-        folder per scan). 0 turns history off. The default is <span id="hist-default"></span>.
-      </div>
-      <div class="muted note">
-        Every scan from the last 2 days is kept, then one a day for a month, one a week for a year,
-        and one a month after that.
-      </div>
-      <div id="hist-info" class="muted sched-info"></div>
-      <div id="hist-err" class="err" role="alert"></div>
+      <section id="settings-hist" class="settings-section" aria-labelledby="hist-title">
+        <h3 id="hist-title">Scan history</h3>
+        <label class="opt">Keep the largest
+          <input id="hist-folders" type="number" min="0" max="100000" step="1000" aria-describedby="hist-help">
+          folders of each scan</label>
+        <div id="hist-help" class="muted note">
+          More folders show changes in smaller folders, but take more disk space (about 40 bytes per
+          folder per scan). 0 turns history off. The default is <span id="hist-default"></span>.
+        </div>
+        <div class="muted note">
+          Every scan from the last 2 days is kept, then one a day for a month, one a week for a year,
+          and one a month after that.
+        </div>
+        <div id="hist-info" class="muted sched-info"></div>
+        <div id="hist-err" class="err" role="alert"></div>
+      </section>
     </div>
     <div class="picker-foot">
       <span class="spacer"></span>
-      <button id="hist-cancel" type="button">Close</button>
-      <button id="hist-save" type="button" class="primary">Save</button>
+      <button id="settings-close" type="button">Close</button>
+      <button id="settings-save" type="button" class="primary">Save</button>
     </div>
   </dialog>
 
