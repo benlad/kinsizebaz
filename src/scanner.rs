@@ -7,7 +7,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -59,6 +59,13 @@ impl Node {
 /// How many folder levels below the scan root get a live node.
 pub const LIVE_DEPTH: usize = 3;
 
+/// How many of its largest files each live folder keeps track of.
+pub const LIVE_TOP: usize = 200;
+
+/// A file in a live folder's largest files: (size, path from the scan root, size on disk, mtime).
+/// Smallest on top of the heap, so it is the one to drop.
+type TopEntry = Reverse<(u64, Arc<str>, u64, i64)>;
+
 /// Running totals for one folder, updated while the scan is in progress.
 /// Only the top `LIVE_DEPTH` levels get one, so memory stays small.
 #[derive(Default)]
@@ -71,11 +78,53 @@ pub struct LiveDir {
     /// The whole subtree has been scanned.
     pub done: AtomicBool,
     pub children: Mutex<Vec<Arc<LiveDir>>>,
+    /// Bytes and files per age band (see `Layers`), with ages measured from `Progress::started`.
+    layer_bytes: [AtomicU64; AGE_LAYERS],
+    layer_files: [AtomicU64; AGE_LAYERS],
+    /// Files and bytes per extension.
+    exts: Mutex<HashMap<Box<str>, (u64, u64)>>,
+    /// The `LIVE_TOP` largest files found so far.
+    top: Mutex<BinaryHeap<TopEntry>>,
 }
 
 impl LiveDir {
     fn new(name: Box<str>) -> Self {
         Self { name, ..Default::default() }
+    }
+
+    /// Age layers of the files found so far.
+    pub fn layers(&self) -> Layers {
+        let mut l = Layers::default();
+        for i in 0..AGE_LAYERS {
+            l.bytes[i] = self.layer_bytes[i].load(Relaxed);
+            l.files[i] = self.layer_files[i].load(Relaxed);
+        }
+        l
+    }
+
+    /// Size and count per extension of the files found so far, largest first.
+    pub fn extensions(&self) -> Vec<ExtStat> {
+        let exts = self.exts.lock().unwrap();
+        let mut out: Vec<ExtStat> = exts.iter().map(|(e, &(files, size))| ExtStat { ext: e.to_string(), files, size }).collect();
+        drop(exts);
+        out.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+        out
+    }
+
+    /// The largest files found so far, largest first, with paths relative to this folder
+    /// (`rel`: this folder's path from the scan root).
+    pub fn top_files(&self, rel: &str) -> Vec<FileHit> {
+        let rel = rel.trim_matches('/');
+        let heap = self.top.lock().unwrap().clone();
+        let mut out: Vec<FileHit> = heap
+            .into_iter()
+            .map(|Reverse((size, path, alloc, mtime))| {
+                let path = if rel.is_empty() { path.to_string() } else { path.get(rel.len() + 1..).unwrap_or(&path).to_string() };
+                FileHit { path, size, alloc, mtime }
+            })
+            .collect();
+        out.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+        out
     }
 
     /// Find a descendant by a `/`-separated path relative to this node.
@@ -98,6 +147,8 @@ pub struct Progress {
     pub errors: AtomicU64,
     pub cancel: AtomicBool,
     pub current: Mutex<String>,
+    /// Unix seconds the scan started: live age layers are measured from it.
+    pub started: AtomicI64,
     /// Partial folder totals of the scan root, for showing results before the scan ends.
     pub live: Arc<LiveDir>,
 }
@@ -111,6 +162,10 @@ pub struct ScanOptions {
 }
 
 struct Ctx<'a> {
+    /// The folder being scanned.
+    root: &'a Path,
+    /// Unix seconds the scan started.
+    now: i64,
     /// An earlier result for a folder inside this scan: its complete subtrees are reused.
     reuse: Option<(&'a Path, &'a Node)>,
     opts: &'a ScanOptions,
@@ -131,6 +186,92 @@ impl Ctx<'_> {
             return (0, 0);
         }
         (md.len(), md.blocks() * 512)
+    }
+
+    /// A folder's path from the scan root, `/`-separated ("" for the root).
+    fn rel(&self, path: &Path) -> String {
+        path.strip_prefix(self.root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+}
+
+/// Lower-case extension of a file name; "" for none.
+fn ext_of(name: &str) -> String {
+    Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Add the files directly in one folder (`dir_rel`: its path from the scan root) to the age
+/// layers, extensions and largest files of the live folders in `live` (the folder's live
+/// ancestors, and its own live node if it has one). Each live folder is locked once per call.
+fn publish_files(live: &[&LiveDir], dir_rel: &str, files: &[&Node], now: i64) {
+    if live.is_empty() || files.is_empty() {
+        return;
+    }
+    let mut layers = Layers::default();
+    let mut exts: HashMap<String, (u64, u64)> = HashMap::new();
+    for f in files {
+        layers.add_file(f, now);
+        let e = exts.entry(ext_of(&f.name)).or_default();
+        e.0 += 1;
+        e.1 += f.size;
+    }
+    // Paths are made only for files that make it into a list.
+    let mut paths: Vec<Option<Arc<str>>> = vec![None; files.len()];
+    for l in live {
+        for i in 0..AGE_LAYERS {
+            if layers.files[i] > 0 {
+                l.layer_bytes[i].fetch_add(layers.bytes[i], Relaxed);
+                l.layer_files[i].fetch_add(layers.files[i], Relaxed);
+            }
+        }
+        {
+            let mut map = l.exts.lock().unwrap();
+            for (e, &(n, size)) in &exts {
+                match map.get_mut(e.as_str()) {
+                    Some(v) => {
+                        v.0 += n;
+                        v.1 += size;
+                    }
+                    None => {
+                        map.insert(e.as_str().into(), (n, size));
+                    }
+                }
+            }
+        }
+        let mut heap = l.top.lock().unwrap();
+        for (f, path) in files.iter().zip(paths.iter_mut()) {
+            if heap.len() < LIVE_TOP || heap.peek().is_some_and(|Reverse(min)| f.size > min.0) {
+                let path = path
+                    .get_or_insert_with(|| if dir_rel.is_empty() { (*f.name).into() } else { format!("{dir_rel}/{}", f.name).into() })
+                    .clone();
+                heap.push(Reverse((f.size, path, f.allocated, f.mtime)));
+                if heap.len() > LIVE_TOP {
+                    heap.pop();
+                }
+            }
+        }
+    }
+}
+
+/// `publish_files` for every folder of a reused result `node`, at `dir_rel` and `depth`.
+/// `live` holds the live nodes of its ancestors and, while `depth <= LIVE_DEPTH`, its own.
+fn publish_reused(node: &Node, dir_rel: &str, depth: usize, live: &[&LiveDir], now: i64) {
+    let files: Vec<&Node> = node.children.iter().filter(|c| !c.is_dir).collect();
+    publish_files(live, dir_rel, &files, now);
+    // Live nodes of the subfolders, made by `fill_live`.
+    let kids: HashMap<Box<str>, Arc<LiveDir>> = if depth < LIVE_DEPTH {
+        live.last().map(|l| l.children.lock().unwrap().iter().map(|k| (k.name.clone(), k.clone())).collect()).unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
+    for c in node.children.iter().filter(|c| c.is_dir) {
+        let rel = if dir_rel.is_empty() { c.name.to_string() } else { format!("{dir_rel}/{}", c.name) };
+        match kids.get(&c.name) {
+            Some(k) => {
+                let chain: Vec<&LiveDir> = live.iter().copied().chain([&**k]).collect();
+                publish_reused(c, &rel, depth + 1, &chain, now);
+            }
+            None => publish_reused(c, &rel, depth + 1, live, now),
+        }
     }
 }
 
@@ -189,7 +330,11 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> std::io::Re
 /// Hard links between the reused part and the rest are not matched up.
 pub fn scan_reusing(root: &Path, opts: &ScanOptions, progress: &Progress, reuse: Option<(&Path, &Node)>) -> std::io::Result<Node> {
     let md = fs::metadata(root)?;
+    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    progress.started.store(now, Relaxed);
     let ctx = Ctx {
+        root,
+        now,
         reuse,
         opts,
         progress,
@@ -228,7 +373,7 @@ fn scan_dir<'a>(
 ) -> Node {
     let own_live = (depth <= LIVE_DEPTH).then(|| live[live.len() - 1]);
     let node = match prev {
-        Some(old) if old.is_dir && old.complete => graft(ctx, old, name, depth, live, own_live),
+        Some(old) if old.is_dir && old.complete => graft(ctx, old, path, name, depth, live, own_live),
         _ => scan_dir_inner(ctx, path, name, mtime, depth, live, own_live, prev),
     };
     if let Some(l) = own_live {
@@ -238,7 +383,7 @@ fn scan_dir<'a>(
 }
 
 /// Take over an earlier, complete result for a folder, counting it in the progress and live totals.
-fn graft(ctx: &Ctx, old: &Node, name: Box<str>, depth: usize, live: &[&LiveDir], own_live: Option<&LiveDir>) -> Node {
+fn graft(ctx: &Ctx, old: &Node, path: &Path, name: Box<str>, depth: usize, live: &[&LiveDir], own_live: Option<&LiveDir>) -> Node {
     let mut node = old.clone();
     node.name = name;
     let p = ctx.progress;
@@ -255,6 +400,7 @@ fn graft(ctx: &Ctx, old: &Node, name: Box<str>, depth: usize, live: &[&LiveDir],
     if let Some(l) = own_live {
         fill_live(&node, l, depth);
     }
+    publish_reused(&node, &ctx.rel(path), depth, live, ctx.now);
     node
 }
 
@@ -358,6 +504,8 @@ fn scan_dir_inner<'a>(
     }
 
     // Publish this folder's own files to the live totals of every live ancestor.
+    let files: Vec<&Node> = node.children.iter().collect(); // only files so far
+    publish_files(live, &ctx.rel(path), &files, ctx.now);
     for l in live {
         l.size.fetch_add(own_size, Relaxed);
         l.allocated.fetch_add(own_alloc, Relaxed);
@@ -585,11 +733,7 @@ pub fn extensions(node: &Node) -> Vec<ExtStat> {
             if c.is_dir {
                 walk(c, map);
             } else {
-                let ext = Path::new(&*c.name)
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                let e = map.entry(ext).or_default();
+                let e = map.entry(ext_of(&c.name)).or_default();
                 e.0 += 1;
                 e.1 += c.size;
             }
@@ -658,6 +802,25 @@ mod tests {
         assert_eq!(c.size.load(Relaxed), 40);
         assert!(c.children.lock().unwrap().is_empty());
         assert_eq!(live.find("a").unwrap().size.load(Relaxed), 60);
+        assert_live_stats_match(&live, &tree, progress.started.load(Relaxed));
+    }
+
+    /// The live age layers, extensions and largest files of the root and of `a`, `a/b`, `a/b/c`
+    /// (where present) agree with the finished tree.
+    fn assert_live_stats_match(live: &Arc<LiveDir>, tree: &Node, now: i64) {
+        for rel in ["", "a", "a/b", "a/b/c", "sub", "sub/done"] {
+            let (Some(l), Some(n)) = (live.find(rel), tree.find(rel)) else { continue };
+            let (got, want) = (l.layers(), age_layers(n, now));
+            assert_eq!((got.bytes, got.files), (want.bytes, want.files), "layers of {rel:?}");
+            let key = |v: Vec<ExtStat>| {
+                let mut v: Vec<_> = v.into_iter().map(|e| (e.ext, e.files, e.size)).collect();
+                v.sort();
+                v
+            };
+            assert_eq!(key(l.extensions()), key(extensions(n)), "extensions of {rel:?}");
+            let paths = |v: Vec<FileHit>| v.into_iter().map(|f| (f.size, f.path)).collect::<Vec<_>>();
+            assert_eq!(paths(l.top_files(rel)), paths(top_files(n, LIVE_TOP)), "largest files of {rel:?}");
+        }
     }
 
     #[test]
@@ -703,6 +866,10 @@ mod tests {
         assert_eq!(progress.live.find("sub/done").unwrap().size.load(Relaxed), 1_000_000);
         assert_eq!(progress.files.load(Relaxed), tree.files);
         assert_eq!(progress.dirs.load(Relaxed), tree.dirs + 1);
+        // Reused parts count in the live layers, extensions and largest files too.
+        assert_live_stats_match(&progress.live, &tree, progress.started.load(Relaxed));
+        let sub_top = progress.live.find("sub").unwrap().top_files("sub");
+        assert!(sub_top.iter().any(|f| f.path == "done/a"), "reused file listed");
     }
 
     #[test]

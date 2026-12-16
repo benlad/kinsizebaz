@@ -289,6 +289,9 @@ pub fn router(state: Shared) -> Router {
         .route("/api/scan", post(start_scan))
         .route("/api/scan/cancel", post(cancel_scan))
         .route("/api/live", get(live))
+        .route("/api/live/strata", get(live_strata))
+        .route("/api/live/top", get(live_top))
+        .route("/api/live/extensions", get(live_extensions))
         .route("/api/schedule", get(get_schedule).put(put_schedule))
         .route("/api/rescan", post(rescan_now))
         .route("/api/browse", get(browse))
@@ -845,6 +848,105 @@ async fn live(State(st): State<Shared>, Query(q): Query<LiveQuery>) -> Result<Js
     let depth = q.depth.unwrap_or(2).min(scanner::LIVE_DEPTH as u32);
     let limit = q.limit.unwrap_or(200).clamp(1, 2000);
     Ok(Json(json!({ "id": id, "state": state.as_str(), "tree": live_out(&n, name, depth, limit) })))
+}
+
+/// The running (or last) scan's live folder at `path`, and the scan's folder and start time.
+fn live_dir(st: &AppState, path: &str) -> Result<(Arc<LiveDir>, String, i64), ApiError> {
+    let (root, progress) = {
+        let s = st.slot.read().unwrap();
+        (s.root.clone().unwrap_or_default(), s.progress.clone())
+    };
+    let n = progress.live.find(path).ok_or_else(|| not_found("Path not found in scan"))?;
+    Ok((n, root, progress.started.load(Relaxed)))
+}
+
+/// The largest files found so far by the running scan in a live folder.
+async fn live_top(State(st): State<Shared>, Query(q): Query<ListQuery>) -> Result<Json<Vec<scanner::FileHit>>, ApiError> {
+    let (n, _, _) = live_dir(&st, &q.path)?;
+    let mut v = n.top_files(&q.path);
+    v.truncate(q.limit.unwrap_or(100).clamp(1, scanner::LIVE_TOP));
+    Ok(Json(v))
+}
+
+/// Size and count per file extension found so far by the running scan in a live folder.
+async fn live_extensions(State(st): State<Shared>, Query(q): Query<ListQuery>) -> Result<Json<Vec<scanner::ExtStat>>, ApiError> {
+    let (n, _, _) = live_dir(&st, &q.path)?;
+    let mut v = n.extensions();
+    v.truncate(q.limit.unwrap_or(100).clamp(1, 1000));
+    Ok(Json(v))
+}
+
+/// `a - b` per band, never below zero (live counters are read one at a time, so a folder can be
+/// read a moment before one of its subfolders).
+fn layers_minus(a: &scanner::Layers, b: &scanner::Layers) -> scanner::Layers {
+    let mut out = *a;
+    for i in 0..scanner::AGE_LAYERS {
+        out.bytes[i] = a.bytes[i].saturating_sub(b.bytes[i]);
+        out.files[i] = a.files[i].saturating_sub(b.files[i]);
+    }
+    out
+}
+
+/// Live subfolders of `n`, largest first, with their sizes as read now.
+fn sorted_kids(n: &LiveDir) -> Vec<(u64, Arc<LiveDir>)> {
+    let mut v: Vec<(u64, Arc<LiveDir>)> = n.children.lock().unwrap().iter().map(|c| (c.size.load(Relaxed), c.clone())).collect();
+    v.sort_unstable_by_key(|k| std::cmp::Reverse(k.0));
+    v
+}
+
+/// The Strata view of a live folder, from what the running scan has found so far. Its
+/// subfolders must have live nodes too (it is above `scanner::LIVE_DEPTH`) to show as hills.
+fn live_strata_out(n: &LiveDir, name: String, limit: usize, sub: usize, now: i64) -> StrataOut {
+    let hill = |size: u64, c: &LiveDir| -> StrataHill {
+        let layers = c.layers();
+        let mut parts = Vec::new();
+        let mut in_parts = scanner::Layers::default();
+        let mut parts_size = 0;
+        for (gsize, g) in sorted_kids(c).into_iter().take(sub) {
+            let gl = g.layers();
+            in_parts.add(&gl);
+            parts_size += gsize;
+            parts.push(StrataPart { name: g.name.to_string(), size: gsize, layers: gl });
+        }
+        let rest = StrataPart { name: "other".into(), size: size.saturating_sub(parts_size), layers: layers_minus(&layers, &in_parts) };
+        StrataHill { name: c.name.to_string(), dir: true, size, files: c.files.load(Relaxed), layers, parts, rest }
+    };
+    let kids = sorted_kids(n);
+    let shown = kids.len().min(limit);
+    let hills: Vec<StrataHill> = kids[..shown].iter().map(|(size, c)| hill(*size, c)).collect();
+    let mut more = StrataPart { name: format!("{} smaller folders", kids.len() - shown), size: 0, layers: Default::default() };
+    for (size, c) in &kids[shown..] {
+        more.size += size;
+        more.layers.add(&c.layers());
+    }
+    let layers = n.layers();
+    let mut in_dirs = more.layers;
+    for h in &hills {
+        in_dirs.add(&h.layers);
+    }
+    let loose_layers = layers_minus(&layers, &in_dirs);
+    let loose = StrataPart { name: "Files in this folder".into(), size: loose_layers.bytes.iter().sum(), layers: loose_layers };
+    StrataOut {
+        name,
+        size: n.size.load(Relaxed),
+        files: n.files.load(Relaxed),
+        now,
+        bands: scanner::AGE_BANDS_DAYS,
+        layers,
+        hills,
+        loose,
+        more,
+        more_count: kids.len() - shown,
+    }
+}
+
+/// Folder sizes split by file age, from what the running scan has found so far.
+async fn live_strata(State(st): State<Shared>, Query(q): Query<StrataQuery>) -> Result<Json<StrataOut>, ApiError> {
+    let (n, root, now) = live_dir(&st, &q.path)?;
+    let name = if q.path.trim_matches('/').is_empty() { root } else { n.name.to_string() };
+    let limit = q.limit.unwrap_or(40).clamp(1, 200);
+    let sub = q.sub.unwrap_or(12).clamp(0, 100);
+    Ok(Json(live_strata_out(&n, name, limit, sub, now)))
 }
 
 #[derive(Deserialize)]

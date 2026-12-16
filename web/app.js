@@ -240,8 +240,17 @@ let liveFocus = ''; // folder shown in the treemap
 const liveOpen = new Set(['']); // expanded folders in the live tree
 let liveBusy = false;
 let wantFocus = null; // remembered folder not yet in the live data
-// Tabs that cannot be drawn from live totals show the previous scan's results meanwhile, if any.
-const LIVE_TABS = new Set(['treemap', 'rings']);
+// During a scan, tabs drawn from what it has found so far; the others show the previous scan's
+// results meanwhile, if there are any. The server keeps live data for the top LIVE_DEPTH folder
+// levels; Strata needs it for the folder's subfolders too, so it is live one level less deep.
+const LIVE_DEPTH = 3;
+const LIVE_DETAIL = { strata: true, ext: true, top: true }; // live tabs drawn by renderLiveDetail
+const relDepth = (rel) => (rel ? rel.split('/').length : 0);
+const isLiveTab = (tab = activeTab) =>
+  tab === 'treemap' || tab === 'rings' || tab === 'ext' || tab === 'top' || (tab === 'strata' && relDepth(liveFocus) < LIVE_DEPTH);
+let liveDetailKey = null; // what renderLiveDetail last drew: tab and folder
+let liveDetailAt = 0; // when (ms)
+let liveDetailBusy = false;
 let prevFocus = ''; // folder shown in those tabs during a live scan
 let lastLiveFocus = ''; // liveFocus when prevFocus was last kept in step with it
 let prevShown = null; // what those tabs last drew: tab, folder and results
@@ -256,6 +265,13 @@ const livePrev = () => !!liveData && !!lastStatus && lastStatus.has_results;
 
 const viewNote = $('#view-note');
 const TAB_NAMES = { strata: 'Strata', scatter: 'Scatter', changes: 'Changes', history: 'History', ext: 'File types', top: 'Largest files' };
+const LIVE_NOTES = {
+  treemap: 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
+  rings: 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
+  strata: 'file ages of what has been scanned so far, growing as the scan runs.',
+  ext: 'file types found so far, growing as the scan runs.',
+  top: 'the largest files found so far. Bigger ones may still turn up until the scan finishes.',
+};
 
 /** The banner over the tabs: whether they show the scan in progress or the previous results. */
 function renderViewNote() {
@@ -266,14 +282,15 @@ function renderViewNote() {
     kind = 'prev';
     text.push(el('b', null, 'Previous results'),
       ` from ${fmtWhen(s.results_at)}. A rescan is running; they are replaced when it finishes.`);
-  } else if (liveData && LIVE_TABS.has(activeTab)) {
+  } else if (liveData && isLiveTab()) {
     kind = 'live';
-    text.push(el('b', null, 'Live'), ': folder totals so far, growing as the scan runs. Files and full details appear when it finishes.');
+    text.push(el('b', null, 'Live'), `: ${LIVE_NOTES[activeTab]}`);
   } else if (livePrev()) {
     kind = 'prev';
     const of = prevSameRoot() ? '' : ` of ${s.results_root}`;
+    const why = activeTab === 'strata' ? ` (it is live down to ${LIVE_DEPTH - 1} folder levels below ${rootName})` : '';
     text.push(el('b', null, 'Previous scan'),
-      `: ${TAB_NAMES[activeTab]} shows the scan${of} from ${fmtWhen(s.results_at)}, as it can only be drawn from a finished scan. It updates when this scan finishes.`);
+      `: ${TAB_NAMES[activeTab]} shows the scan${of} from ${fmtWhen(s.results_at)} until this scan finishes${why}.`);
   }
   viewNote.hidden = !kind;
   if (!kind) return;
@@ -388,6 +405,7 @@ function clearResults(message) {
   prevFocus = '';
   lastLiveFocus = '';
   prevShown = null;
+  liveDetailKey = null;
   renderViewNote();
 }
 
@@ -539,7 +557,7 @@ function renderLive() {
     prevFocus = prevSameRoot() ? liveFocus : '';
   }
   const focus = liveFind(liveFocus) || liveData;
-  const usePrev = livePrev() && !LIVE_TABS.has(activeTab);
+  const usePrev = livePrev() && !isLiveTab();
   // Tabs showing previous results draw their own breadcrumbs.
   if (!usePrev) renderCrumbs(focus, liveFocus, (rel) => { liveFocus = rel; renderLive(); });
   tmData = { data: { ...focus, name: liveFocus ? focus.name : rootName }, rel: liveFocus, live: true };
@@ -557,18 +575,55 @@ function renderLive() {
     }
     return;
   }
+  if (LIVE_DETAIL[activeTab]) renderLiveDetail(focus);
   if (livePrev()) return; // a live tab: the others keep what they drew
   prevShown = null;
-  showStrata(null, '', 'Available when the scan finishes.');
+  // Tabs with neither live data nor previous results.
+  if (!isLiveTab('strata')) showStrata(null, '', 'Available when the scan finishes.');
   showHistoryMessage('Available when the scan finishes.');
-  for (const id of ['#ext-table', '#top-table']) {
-    const t = $(id);
-    if (!t.dataset.waiting) {
-      t.replaceChildren(el('caption', 'empty', 'Available when the scan finishes.'));
-      t.dataset.waiting = '1';
+}
+
+/** Draw the live Strata, File types or Largest files tab for the live folder `focus`:
+ *  at once for a new tab or folder, then every couple of seconds as the scan goes on. */
+async function renderLiveDetail(focus) {
+  const tab = activeTab;
+  const rel = liveFocus;
+  const key = `${tab}|${rel}`;
+  if (liveDetailBusy || (key === liveDetailKey && Date.now() - liveDetailAt < 2000)) return;
+  const fresh = key !== liveDetailKey;
+  liveDetailBusy = true;
+  liveDetailKey = key;
+  liveDetailAt = Date.now();
+  const q = `path=${encodeURIComponent(rel)}`;
+  try {
+    if (tab === 'strata') {
+      const data = await api(`/api/live/strata?${q}&limit=40&sub=12`);
+      if (!stillShowing(tab, rel)) return;
+      if (fresh || !stData) showStrata(data, rel);
+      else {
+        // Keep the core sample under the mouse while the layers grow.
+        stData = { data, rel };
+        renderStrataLegend();
+        drawStrata();
+      }
+    } else if (tab === 'ext') {
+      const list = await api(`/api/live/extensions?${q}&limit=200`);
+      // The folder's total was read a moment earlier than the list: never show more than 100%.
+      const listed = list.reduce((t, x) => t + x.size, 0);
+      if (stillShowing(tab, rel)) fillExtTable(list, Math.max(focus.size, listed));
+    } else {
+      const list = await api(`/api/live/top?${q}&limit=200`);
+      if (stillShowing(tab, rel)) fillTopTable(list, rel);
     }
+  } catch (e) {
+    liveDetailKey = null; // try again on the next update
+  } finally {
+    liveDetailBusy = false;
   }
 }
+
+/** The live view still shows `tab` at the folder `rel`. */
+const stillShowing = (tab, rel) => !!liveData && activeTab === tab && liveFocus === rel && isLiveTab();
 
 // ---------- tree ----------
 function makeItem(node, rel, depth, parentSize) {
@@ -752,9 +807,16 @@ upRow.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' 
 
 async function select(rel) {
   if (liveData) {
-    // A tab showing previous results moved to a folder: follow in the live view if it is there.
-    prevFocus = rel;
-    if (prevSameRoot() && liveFind(rel)) liveFocus = lastLiveFocus = rel;
+    if (isLiveTab()) {
+      // From a live tab: go to the folder, or the nearest one above it with live data.
+      let r = rel;
+      while (r && !liveFind(r)) r = parentOf(r);
+      liveFocus = r;
+    } else {
+      // A tab showing previous results moved to a folder: follow in the live view if it is there.
+      prevFocus = rel;
+      if (prevSameRoot() && liveFind(rel)) liveFocus = lastLiveFocus = rel;
+    }
     renderLive();
     return;
   }
@@ -812,6 +874,7 @@ for (const btn of document.querySelectorAll('.tabs button')) {
 function refreshDetail() {
   if (liveData) {
     prevShown = null;
+    liveDetailKey = null;
     renderLive();
   } else {
     renderViewNote();
@@ -825,6 +888,41 @@ function headRow(table, cols) {
   const thead = el('thead');
   thead.append(tr);
   table.append(thead);
+}
+
+/** The File types table: `list` from /api/extensions, `total` the folder's size. */
+function fillExtTable(list, total) {
+  const table = $('#ext-table');
+  table.textContent = '';
+  headRow(table, [['Type'], ['Size', 'num'], ['Share'], ['Files', 'num']]);
+  const tbody = el('tbody');
+  for (const x of list) {
+    const tr = el('tr');
+    const share = el('td');
+    share.append(pctCell(x.size, total));
+    tr.append(el('td', null, x.ext ? `.${x.ext}` : '(no extension)'), el('td', 'num', fmtSize(x.size)), share, el('td', 'num muted', fmtNum(x.files)));
+    tbody.append(tr);
+  }
+  table.append(tbody);
+}
+
+/** The Largest files table: `list` from /api/top, with paths relative to the folder `rel`. */
+function fillTopTable(list, rel) {
+  const table = $('#top-table');
+  table.textContent = '';
+  headRow(table, [['File'], ['Size', 'num'], ['On disk', 'num c-alloc'], ['Modified']]);
+  const tbody = el('tbody');
+  for (const f of list) {
+    const tr = el('tr', 'click');
+    const cut = f.path.lastIndexOf('/');
+    const name = el('td', 'path');
+    name.append(el('div', null, f.path.slice(cut + 1)), el('div', 'muted', cut >= 0 ? f.path.slice(0, cut) : ''));
+    tr.append(name, el('td', 'num', fmtSize(f.size)), el('td', 'num muted c-alloc', fmtSize(f.alloc)), el('td', 'muted', fmtDate(f.mtime)));
+    tr.title = 'Show the containing folder';
+    tr.addEventListener('click', () => select(parentOf(join(rel, f.path))));
+    tbody.append(tr);
+  }
+  table.append(tbody);
 }
 
 async function renderDetail() {
@@ -884,19 +982,7 @@ async function renderDetail() {
       ]);
       if (token !== detailToken) return;
       renderCrumbs(info, rel);
-      const table = $('#ext-table');
-      table.textContent = '';
-      delete table.dataset.waiting;
-      headRow(table, [['Type'], ['Size', 'num'], ['Share'], ['Files', 'num']]);
-      const tbody = el('tbody');
-      for (const x of list) {
-        const tr = el('tr');
-        const share = el('td');
-        share.append(pctCell(x.size, info.size));
-        tr.append(el('td', null, x.ext ? `.${x.ext}` : '(no extension)'), el('td', 'num', fmtSize(x.size)), share, el('td', 'num muted', fmtNum(x.files)));
-        tbody.append(tr);
-      }
-      table.append(tbody);
+      fillExtTable(list, info.size);
     } else {
       const [info, list] = await Promise.all([
         api(nodeUrl(rel, '&depth=0')),
@@ -904,22 +990,7 @@ async function renderDetail() {
       ]);
       if (token !== detailToken) return;
       renderCrumbs(info, rel);
-      const table = $('#top-table');
-      table.textContent = '';
-      delete table.dataset.waiting;
-      headRow(table, [['File'], ['Size', 'num'], ['On disk', 'num c-alloc'], ['Modified']]);
-      const tbody = el('tbody');
-      for (const f of list) {
-        const tr = el('tr', 'click');
-        const cut = f.path.lastIndexOf('/');
-        const name = el('td', 'path');
-        name.append(el('div', null, f.path.slice(cut + 1)), el('div', 'muted', cut >= 0 ? f.path.slice(0, cut) : ''));
-        tr.append(name, el('td', 'num', fmtSize(f.size)), el('td', 'num muted c-alloc', fmtSize(f.alloc)), el('td', 'muted', fmtDate(f.mtime)));
-        tr.title = 'Show the containing folder';
-        tr.addEventListener('click', () => select(parentOf(join(rel, f.path))));
-        tbody.append(tr);
-      }
-      table.append(tbody);
+      fillTopTable(list, rel);
     }
   } catch (e) {
     if (token !== detailToken) return;
@@ -2365,7 +2436,7 @@ stCanvas.addEventListener('mouseleave', () => { stMouse = null; core.hidden = tr
 stCanvas.addEventListener('click', (e) => {
   const r = stCanvas.getBoundingClientRect();
   const c = colAt(e.clientX - r.left);
-  if (!c || c.group || c.file || c.rel === (liveData ? prevFocus : selected)) return;
+  if (!c || c.group || c.file || c.rel === (liveData ? (isLiveTab() ? liveFocus : prevFocus) : selected)) return;
   stMouse = null;
   core.hidden = true;
   select(c.rel);
