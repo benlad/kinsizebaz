@@ -377,6 +377,7 @@ table.changes .path .rest { font-style: italic; }
 .tag.gone { color: var(--shrink); }
 .hist-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 #hist { display: block; cursor: crosshair; }
+#scatter { display: block; }
 .hist-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 14px 10px; font-size: 12px; flex: none; }
 .hist-legend .item { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
 .hist-legend .item:hover { background: var(--hover); }

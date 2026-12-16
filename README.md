@@ -13,6 +13,9 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
   "Hide files not used in…" and "Hide files used in the last…" to see how much space old (or
   recent) files take. Age is the later of
   access and change time, so it is only as fresh as the mount's `atime` setting allows.
+- Scatter view: a folder's subfolders and files as bubbles, placed by when they were last used
+  (across) and how many files they hold or their average file size (up), sized by disk space.
+  Big bubbles on the right, in the "not used for over a year" area, are the cleanup candidates.
 - Squarified treemap (click to drill down, Backspace to go up), file-type breakdown, largest files.
 - Ring chart (sunburst): the folder in the centre and four levels around it, each segment's angle
   its share of its parent. Click a segment to centre it, click the centre to go up.
@@ -147,6 +150,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 | GET | `/api/history?path=&parts=6` | A folder's size in every stored summary, with its largest subfolders' sizes |
 | GET | `/api/top?path=&limit=100` | Largest files |
 | GET | `/api/strata?path=&limit=40&sub=12` | Subfolders with bytes and files per age band (last used), for the Strata view |
+| GET | `/api/scatter?path=&limit=150&min_frac=0.0005` | Subfolders and files with size, file count, the age by which half their bytes were last used, and bytes unused for a year, for the Scatter view |
 | GET | `/api/extensions?path=&limit=100` | Size per file extension |
 
 `path` is relative to the scanned root, `/`-separated.

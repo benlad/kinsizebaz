@@ -512,6 +512,65 @@ pub fn own_age_layers(node: &Node, now: i64) -> Layers {
     l
 }
 
+/// How long ago the bytes under a node were last used.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct LastUse {
+    /// Seconds since last use by which half the bytes were last used (the median by bytes).
+    pub age: i64,
+    /// Bytes not used for a year or more.
+    pub old: u64,
+}
+
+/// Fine, logarithmic age buckets: 7 per factor of e (about 2.7) in hours, from minutes to decades.
+const USE_BUCKETS: usize = 100;
+const USE_SCALE: f64 = 7.0;
+
+fn use_bucket(age: i64) -> usize {
+    (((1.0 + age.max(0) as f64 / 3600.0).ln() * USE_SCALE) as usize).min(USE_BUCKETS - 1)
+}
+
+fn bucket_age(b: f64) -> i64 {
+    (((b / USE_SCALE).exp() - 1.0) * 3600.0) as i64
+}
+
+/// When the bytes under `node` were last used; `now` is unix seconds. None for no bytes.
+pub fn last_use(node: &Node, now: i64) -> Option<LastUse> {
+    fn walk(n: &Node, now: i64, hist: &mut [u64; USE_BUCKETS], old: &mut u64) {
+        if n.is_dir {
+            for c in &n.children {
+                walk(c, now, hist, old);
+            }
+        } else {
+            let age = now - n.used;
+            hist[use_bucket(age)] += n.size;
+            if age >= 365 * 86400 {
+                *old += n.size;
+            }
+        }
+    }
+    let mut hist = [0u64; USE_BUCKETS];
+    let mut old = 0;
+    walk(node, now, &mut hist, &mut old);
+    let total: u64 = hist.iter().sum();
+    if total == 0 {
+        return None;
+    }
+    if !node.is_dir {
+        return Some(LastUse { age: (now - node.used).max(0), old });
+    }
+    // The bucket holding the middle byte, and how far into it, for a smooth estimate.
+    let half = total as f64 / 2.0;
+    let mut acc = 0.0;
+    for (b, &v) in hist.iter().enumerate() {
+        if v > 0 && acc + v as f64 >= half {
+            let frac = (half - acc) / v as f64;
+            return Some(LastUse { age: bucket_age(b as f64 + frac), old });
+        }
+        acc += v as f64;
+    }
+    None
+}
+
 #[derive(Serialize)]
 pub struct ExtStat {
     pub ext: String,
@@ -698,6 +757,28 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(tree.size, 8192);
         assert_eq!(tree.files, 2);
+    }
+
+    #[test]
+    fn last_use_median_by_bytes() {
+        let day = 86_400;
+        let now = 1000 * day;
+        let file = |name: &str, size: u64, age_days: i64| Node {
+            name: name.into(), is_dir: false, size, allocated: size, files: 0, dirs: 0,
+            mtime: now - age_days * day, used: now - age_days * day, error: false, complete: true, children: vec![],
+        };
+        let dir = |kids: Vec<Node>| Node {
+            name: "d".into(), is_dir: true, size: kids.iter().map(|k| k.size).sum(), allocated: 0, files: kids.len() as u64,
+            dirs: 0, mtime: 0, used: 0, error: false, complete: true, children: kids,
+        };
+        // Most bytes are two years old: the median is about two years, whatever the small files say.
+        let d = dir(vec![file("a", 900, 730), file("b", 50, 1), file("c", 50, 3)]);
+        let u = last_use(&d, now).unwrap();
+        assert!((u.age - 730 * day).abs() < 730 * day / 10, "{}", u.age / day);
+        assert_eq!(u.old, 900);
+        // A file's age is exact.
+        assert_eq!(last_use(&file("x", 5, 40), now).unwrap().age, 40 * day);
+        assert_eq!(last_use(&dir(vec![]), now), None);
     }
 
     #[test]

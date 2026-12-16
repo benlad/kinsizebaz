@@ -293,6 +293,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/node", get(node))
         .route("/api/top", get(top))
         .route("/api/strata", get(strata))
+        .route("/api/scatter", get(scatter))
         .route("/api/extensions", get(extensions))
         .route("/api/history", get(history_series))
         .route("/api/history/scans", get(history_scans))
@@ -1096,4 +1097,67 @@ async fn strata(State(st): State<Shared>, Query(q): Query<StrataQuery>) -> Resul
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map(Json)
         .ok_or_else(|| not_found("Folder not found in scan"))
+}
+
+#[derive(Deserialize)]
+struct ScatterQuery {
+    #[serde(default)]
+    path: String,
+    limit: Option<usize>,
+    /// Leave out items smaller than this fraction of the folder.
+    min_frac: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct ScatterItem {
+    name: String,
+    dir: bool,
+    size: u64,
+    files: u64,
+    #[serde(flatten)]
+    used: scanner::LastUse,
+}
+
+#[derive(Serialize)]
+struct ScatterOut {
+    size: u64,
+    /// Bytes in the whole folder not used for a year or more.
+    old: u64,
+    items: Vec<ScatterItem>,
+    /// Items left out by `limit` or `min_frac`.
+    more: usize,
+    more_size: u64,
+}
+
+/// The folder's subfolders and files with their size, file count and when they were last used,
+/// for the Scatter view.
+async fn scatter(State(st): State<Shared>, Query(q): Query<ScatterQuery>) -> Result<Json<ScatterOut>, ApiError> {
+    use rayon::prelude::*;
+    let tree = current_tree(&st)?;
+    let limit = q.limit.unwrap_or(150).clamp(1, 1000);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    tokio::task::spawn_blocking(move || {
+        let n = tree.find(&q.path).filter(|n| n.is_dir)?;
+        let min_size = (n.size as f64 * q.min_frac.unwrap_or(0.0005).clamp(0.0, 1.0)) as u64;
+        let shown: Vec<&Node> = n.children.iter().filter(|c| c.size > 0).take(limit).take_while(|c| c.size >= min_size).collect();
+        let items: Vec<ScatterItem> = shown
+            .par_iter()
+            .filter_map(|c| {
+                let used = scanner::last_use(c, now)?;
+                Some(ScatterItem { name: c.name.to_string(), dir: c.is_dir, size: c.size, files: if c.is_dir { c.files } else { 1 }, used })
+            })
+            .collect();
+        let rest = &n.children[shown.len().min(n.children.len())..];
+        Some(ScatterOut {
+            size: n.size,
+            old: scanner::last_use(n, now).map_or(0, |u| u.old),
+            items,
+            more: rest.iter().filter(|c| c.size > 0).count(),
+            more_size: rest.iter().map(|c| c.size).sum(),
+        })
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map(Json)
+    .ok_or_else(|| not_found("Folder not found in scan"))
 }

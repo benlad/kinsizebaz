@@ -732,7 +732,7 @@ for (const btn of document.querySelectorAll('.tabs button')) {
     activeTab = btn.dataset.tab;
     saveView({ tab: activeTab });
     for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b === btn));
-    for (const t of ['treemap', 'rings', 'strata', 'changes', 'history', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
+    for (const t of ['treemap', 'rings', 'strata', 'scatter', 'changes', 'history', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
     if (liveData) renderLive();
     else if (loadedId != null) renderDetail();
   });
@@ -767,6 +767,17 @@ async function renderDetail() {
       renderCrumbs(data);
       rgData = { data, rel };
       drawRings();
+    } else if (activeTab === 'scatter') {
+      const [info, data] = await Promise.all([
+        api(nodeUrl(rel, '&depth=0')),
+        api(`/api/scatter?path=${encodeURIComponent(rel)}&limit=150`),
+      ]);
+      if (token !== detailToken) return;
+      renderCrumbs(info);
+      scData = { data, rel };
+      scHover = null;
+      drawScatter();
+      renderScatterSummary();
     } else if (activeTab === 'changes') {
       const info = await api(nodeUrl(rel, '&depth=0'));
       if (token !== detailToken) return;
@@ -1285,6 +1296,212 @@ rgCanvas.addEventListener('contextmenu', (e) => {
 
 new ResizeObserver(() => requestAnimationFrame(drawRings)).observe(rgCanvas.parentElement);
 
+// ---------- scatter ----------
+// The folder's subfolders and files as bubbles: across, how long since half their bytes were last
+// used (old on the right); up, how many files (or how big they are on average); size, disk space.
+// Big bubbles far right are the cleanup candidates.
+const scCanvas = $('#scatter');
+const scTip = $('#sc-tip');
+const scMsg = $('#sc-msg');
+const scY = $('#sc-y');
+const HOUR = 3600, DAY = 86400, YEAR = 365 * DAY;
+let scData = null; // { data, rel }
+let scDots = []; // laid out, for hit testing
+let scHover = null;
+scY.value = loadView().scY === 'avg' ? 'avg' : 'files';
+
+/** "3 hours", "5 days", "4 months", "2.5 years". */
+function fmtAge(s) {
+  if (s < HOUR) return 'under an hour';
+  if (s < DAY) return `${Math.round(s / HOUR)} hours`;
+  if (s < 14 * DAY) return `${Math.round(s / DAY)} days`;
+  if (s < 60 * DAY) return `${Math.round(s / (7 * DAY))} weeks`;
+  if (s < 2 * YEAR) return `${Math.round(s / (30.4 * DAY))} months`;
+  return `${+(s / YEAR).toFixed(1)} years`;
+}
+
+const scValue = (it) => (scY.value === 'avg' ? it.size / Math.max(1, it.files) : it.files);
+
+function drawScatter() {
+  const stage = scCanvas.parentElement;
+  const W = stage.clientWidth;
+  const H = stage.clientHeight;
+  if (W <= 0 || H <= 0) return;
+  const dpr = window.devicePixelRatio || 1;
+  scCanvas.width = Math.round(W * dpr);
+  scCanvas.height = Math.round(H * dpr);
+  scCanvas.style.width = `${W}px`;
+  scCanvas.style.height = `${H}px`;
+  const ctx = scCanvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  scDots = [];
+  const say = (t) => { scMsg.textContent = t; scMsg.hidden = !t; };
+  if (!scData) return;
+  const items = scData.data.items;
+  if (!items.length) return say('Nothing in this folder takes up space.');
+  say('');
+  const dark = isDark();
+  const L = 70, R = 24, T = 26, B = 36;
+  const pw = W - L - R, ph = H - T - B;
+  const avg = scY.value === 'avg';
+  // Bubble centres stay this far inside the plot, so even the biggest bubble is drawn whole.
+  const rMax = Math.max(12, Math.min(pw, ph) / 9);
+  const pad = rMax + 4;
+
+  // Log scales; ages under an hour count as an hour. The ranges always cover a day to five years.
+  const ages = items.map((it) => Math.max(HOUR, it.age));
+  const lx0 = Math.log(Math.min(DAY, ...ages) / 1.5), lx1 = Math.log(Math.max(5 * YEAR, ...ages) * 1.5);
+  const ys = items.map((it) => Math.max(1, scValue(it)));
+  const ly0 = Math.log(Math.min(...ys) / 2), ly1 = Math.log(Math.max(...ys) * 3);
+  const x = (age) => L + pad + ((Math.log(Math.max(HOUR, age)) - lx0) / (lx1 - lx0)) * (pw - 2 * pad);
+  const y = (v) => T + ph - pad - ((Math.log(Math.max(1, v)) - ly0) / (ly1 - ly0)) * (ph - 2 * pad);
+
+  // Shade the "not used for over a year" side.
+  const xOld = x(YEAR);
+  ctx.fillStyle = dark ? 'rgba(227, 154, 76, .07)' : 'rgba(199, 115, 27, .06)';
+  ctx.fillRect(xOld, T, L + pw - xOld, ph);
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillStyle = textColor(dark, true);
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText('Not used for over a year', L + pw, T - 6);
+
+  // Grid and axes.
+  ctx.strokeStyle = dark ? '#2c323c' : '#e3e6eb';
+  ctx.lineWidth = 1;
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'center';
+  for (const [s, t] of [[HOUR, '1 hour'], [DAY, '1 day'], [7 * DAY, '1 week'], [30 * DAY, '1 month'], [91 * DAY, '3 months'],
+    [YEAR, '1 year'], [2 * YEAR, '2 years'], [5 * YEAR, '5 years'], [10 * YEAR, '10 years'], [20 * YEAR, '20 years']]) {
+    const px = x(s);
+    if (px < L + 10 || px > L + pw - 10) continue;
+    ctx.beginPath();
+    ctx.moveTo(Math.round(px) + 0.5, T);
+    ctx.lineTo(Math.round(px) + 0.5, T + ph);
+    ctx.stroke();
+    ctx.fillText(t, px, T + ph + 6);
+  }
+  ctx.fillText('Last used (half of the bytes) →', L + pw / 2, T + ph + 20);
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  const ticks = [];
+  if (avg) {
+    for (let u = 0; u <= UNITS.length; u++) for (const m of [1, 10, 100]) ticks.push([m * 1024 ** u, u ? `${m} ${UNITS[u - 1]}` : `${m} B`]);
+  } else {
+    for (const v of [1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8]) ticks.push([v, v >= 1e6 ? `${v / 1e6}M` : v >= 1e3 ? `${v / 1e3}k` : String(v)]);
+  }
+  for (const [v, t] of ticks) {
+    const py = y(v);
+    if (py < T + 4 || py > T + ph - 4) continue;
+    ctx.beginPath();
+    ctx.moveTo(L, Math.round(py) + 0.5);
+    ctx.lineTo(L + pw, Math.round(py) + 0.5);
+    ctx.stroke();
+    ctx.fillText(t, L - 8, py);
+  }
+  ctx.save();
+  ctx.translate(14, T + ph / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = 'center';
+  ctx.fillText(avg ? 'Average file size' : 'Files', 0, 0);
+  ctx.restore();
+
+  // Bubbles: area for disk space, the biggest drawn first so small ones stay visible on top.
+  const maxSize = Math.max(...items.map((it) => it.size));
+  items.forEach((it, i) => {
+    scDots.push({ it, i, x: x(it.age), y: y(scValue(it)), r: Math.max(3, Math.sqrt(it.size / maxSize) * rMax) });
+  });
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(L, T, pw, ph);
+  ctx.clip();
+  for (const d of scDots) {
+    const hue = (d.i * 137.508 + 210) % 360;
+    ctx.beginPath();
+    ctx.arc(d.x, d.y, d.r, 0, TAU);
+    ctx.globalAlpha = 0.8;
+    ctx.fillStyle = d.it.dir ? tileColor(hue, 0, dark, 'leaf') : `hsl(${hue} ${dark ? 22 : 30}% ${dark ? 40 : 66}%)`;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = d === scHover ? 2 : 1;
+    ctx.strokeStyle = d === scHover ? textColor(dark) : (dark ? '#1c2027' : '#ffffff');
+    ctx.stroke();
+  }
+  // Names for the biggest bubbles, where they don't run into each other.
+  ctx.font = '12px system-ui, sans-serif';
+  ctx.textBaseline = 'middle';
+  const placed = [];
+  for (const d of scDots.slice(0, 30)) {
+    const name = fitText(ctx, d.it.name, 140, 3);
+    if (!name) continue;
+    const w = ctx.measureText(name).width;
+    const inside = d.r * 2 >= w + 8;
+    const bx = inside ? d.x - w / 2 : d.x + d.r + 4;
+    const box = [bx - 2, d.y - 8, bx + w + 2, d.y + 8];
+    if (box[2] > L + pw || placed.some((p) => box[0] < p[2] && box[2] > p[0] && box[1] < p[3] && box[3] > p[1])) continue;
+    placed.push(box);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = textColor(dark);
+    ctx.fillText(name, bx, d.y);
+  }
+  ctx.restore();
+  ctx.textAlign = 'start';
+}
+
+function renderScatterSummary() {
+  const sum = $('#sc-sum');
+  sum.textContent = '';
+  if (!scData) return;
+  const { data } = scData;
+  if (data.old > 0 && data.size > 0) {
+    sum.append(el('b', null, fmtSize(data.old)), ` (${pct(data.old, data.size).toFixed(0)}%) not used for over a year`);
+  }
+  if (data.more) sum.append(`${data.old > 0 ? ' · ' : ''}${fmtNum(data.more)} smaller items not shown`);
+}
+
+function scatterHit(e) {
+  const r = scCanvas.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  // The smallest bubble under the pointer: it is the one drawn on top.
+  let best = null;
+  for (const d of scDots) if (Math.hypot(d.x - mx, d.y - my) <= d.r + 2 && (!best || d.r < best.r)) best = d;
+  return best;
+}
+
+scCanvas.addEventListener('mousemove', (e) => {
+  const d = scatterHit(e);
+  if (d !== scHover) { scHover = d; drawScatter(); }
+  scCanvas.style.cursor = d && d.it.dir ? 'pointer' : 'default';
+  if (!d) { scTip.hidden = true; return; }
+  const { it } = d;
+  scTip.textContent = '';
+  scTip.append(
+    el('div', null, join(scData.rel, it.name) || rootName),
+    el('div', null, `${fmtSize(it.size)} · ${pct(it.size, scData.data.size).toFixed(1)}% · ${it.dir ? fmtFiles(it.files) : 'file'}`),
+    el('div', null, it.dir ? `Half the bytes last used over ${fmtAge(it.age)} ago` : `Last used ${fmtAge(it.age)} ago`),
+  );
+  if (it.dir) scTip.append(el('div', null, `Average file ${fmtSize(Math.round(it.size / Math.max(1, it.files)))}`));
+  if (it.dir && it.old) scTip.append(el('div', null, `${fmtSize(it.old)} not used for over a year`));
+  placeTip(scTip, e);
+});
+scCanvas.addEventListener('mouseleave', () => { scTip.hidden = true; if (scHover) { scHover = null; drawScatter(); } });
+scCanvas.addEventListener('click', (e) => {
+  const d = scatterHit(e);
+  if (!d || !d.it.dir) return;
+  scTip.hidden = true;
+  select(join(scData.rel, d.it.name));
+});
+scCanvas.addEventListener('contextmenu', (e) => {
+  const d = scatterHit(e);
+  if (!d || !rootName) return;
+  e.preventDefault();
+  scTip.hidden = true;
+  openMenu(e.clientX, e.clientY, absPath(d.it.dir ? join(scData.rel, d.it.name) : scData.rel));
+});
+scY.addEventListener('change', () => { saveView({ scY: scY.value }); scHover = null; drawScatter(); });
+new ResizeObserver(() => requestAnimationFrame(drawScatter)).observe(scCanvas.parentElement);
+
 // ---------- history: shared ----------
 // The server keeps a summary (the largest folders) of each finished scan. The Change column and
 // the Changes tab compare the current results with one of them; the History tab charts them all.
@@ -1685,8 +1902,13 @@ rangeSel.addEventListener('change', () => {
 });
 new ResizeObserver(() => requestAnimationFrame(drawHistory)).observe(hsCanvas.parentElement);
 
-/** Empty the Changes and History tabs, with a message. */
+/** Empty the Scatter, Changes and History tabs, with a message. */
 function showHistoryMessage(text) {
+  scData = null;
+  drawScatter();
+  renderScatterSummary();
+  scMsg.textContent = text;
+  scMsg.hidden = !text;
   $('#changes-body').replaceChildren(el('div', 'empty', text));
   hsData = null;
   drawHistory();
@@ -2132,6 +2354,7 @@ function applyTheme() {
     // Canvases pick their colours when drawn.
     drawTreemap();
     drawRings();
+    drawScatter();
     drawHistory();
     renderHistLegend();
     renderStrataLegend();

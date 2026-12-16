@@ -52,6 +52,7 @@
         <button role="tab" data-tab="treemap" aria-selected="true">Treemap</button>
         <button role="tab" data-tab="rings" aria-selected="false">Rings</button>
         <button role="tab" data-tab="strata" aria-selected="false">Strata</button>
+        <button role="tab" data-tab="scatter" aria-selected="false">Scatter</button>
         <button role="tab" data-tab="changes" aria-selected="false">Changes</button>
         <button role="tab" data-tab="history" aria-selected="false">History</button>
         <button role="tab" data-tab="ext" aria-selected="false">File types</button>
@@ -85,6 +86,21 @@
           <div id="core" class="core" hidden></div>
         </div>
         <table id="strata-legend" class="strata-legend" aria-label="Age layers of this folder"></table>
+      </div>
+      <div id="tab-scatter" class="tab hist-wrap" hidden>
+        <div class="hist-bar">
+          <label for="sc-y">Up the side</label>
+          <select id="sc-y">
+            <option value="files">Number of files</option>
+            <option value="avg">Average file size</option>
+          </select>
+          <span id="sc-sum" class="muted"></span>
+        </div>
+        <div class="hist-stage">
+          <canvas id="scatter" aria-label="Scatter: subfolders by when they were last used and how many files they hold; bubble size is disk space"></canvas>
+          <div id="sc-tip" class="tip" hidden></div>
+          <div id="sc-msg" class="empty" hidden></div>
+        </div>
       </div>
       <div id="tab-changes" class="tab hist-wrap" hidden>
         <div class="hist-bar">
