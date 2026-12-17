@@ -190,7 +190,6 @@ table.list .pct { min-width: 140px; }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
 .done { color: var(--muted); }
 #tree .row.live { cursor: pointer; }
-.more .icon.file { margin-left: -20px; margin-right: 4px; }
 .live-note { padding: 10px 14px; font-size: 12px; }
 /* Banner over the tabs while a scan runs: live totals, or the previous scan's results */
 .view-note { padding: 6px 12px; font-size: 12px; border-bottom: 1px solid; }
