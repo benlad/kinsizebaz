@@ -99,6 +99,9 @@ pub struct Settings {
     /// None means the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_folders: Option<usize>,
+    /// Browser window title; none means the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 fn yes() -> bool {
@@ -107,7 +110,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rescan: None, rescan_path: None, scan_at_startup: true, last_scanned: None, history_folders: None }
+        Settings { rescan: None, rescan_path: None, scan_at_startup: true, last_scanned: None, history_folders: None, title: None }
     }
 }
 
@@ -317,6 +320,7 @@ mod tests {
             scan_at_startup: false,
             last_scanned: Some("/home".into()),
             history_folders: Some(2500),
+            title: Some("MyServer01".into()),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

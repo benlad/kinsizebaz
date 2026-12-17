@@ -19,6 +19,7 @@ services:
       # KSB_SCAN: /host            # scan on startup
       # KSB_RESCAN: "03:00"        # fixed schedule: "03:00", "sun 03:00" or "6h" (locks the one in the UI)
       # KSB_ONE_FILE_SYSTEM: "true"
+      # KSB_TITLE: MyServer01      # browser window title (locks the one in the UI)
     restart: unless-stopped
 
 volumes:

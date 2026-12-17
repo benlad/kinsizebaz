@@ -19,7 +19,7 @@
 <body>
   <div id="offline" class="banner" role="alert" hidden></div>
   <header class="bar">
-    <div class="brand">KinSizeBaz</div>
+    <div class="brand">KinSizeBaz<span id="brand-name" class="brand-name" hidden></span></div>
     <form id="scan-form" class="scan-form">
       <input id="path" list="roots" placeholder="Folder to scan, e.g. /home" autocomplete="off" spellcheck="false" aria-label="Folder to scan">
       <datalist id="roots"></datalist>
@@ -166,7 +166,7 @@
     <div class="sched-body settings-body">
       <section id="settings-sched" class="settings-section" aria-labelledby="sched-title">
         <h3 id="sched-title">Scheduled rescans</h3>
-        <p id="sched-locked" class="note" hidden>This schedule is set with <code>--rescan</code> when the server starts, so it can't be changed here.</p>
+        <p id="sched-locked" class="note" hidden>This schedule is set with <code>KSB_RESCAN</code> or <code>--rescan</code> when the server starts, so it can't be changed here.</p>
         <fieldset id="sched-fields">
           <legend class="visually-hidden">Rescan</legend>
           <label class="opt"><input type="radio" name="sched-kind" value="off"> Off</label>
@@ -217,6 +217,17 @@
         </div>
         <div id="hist-info" class="muted sched-info"></div>
         <div id="hist-err" class="err" role="alert"></div>
+      </section>
+
+      <section id="settings-title" class="settings-section" aria-labelledby="title-title">
+        <h3 id="title-title">Window title</h3>
+        <p id="title-locked" class="note" hidden>This title is set with <code>KSB_TITLE</code> or <code>--title</code> when the server starts, so it can't be changed here.</p>
+        <input id="title-input" maxlength="100" placeholder="KinSizeBaz" autocomplete="off" aria-labelledby="title-title" aria-describedby="title-help">
+        <div id="title-help" class="muted note">
+          Shown in the browser's title bar and tab, and next to KinSizeBaz at the top of the page, to
+          tell servers apart. Leave it empty for the default.
+        </div>
+        <div id="title-err" class="err" role="alert"></div>
       </section>
     </div>
     <div class="picker-foot">

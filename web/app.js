@@ -2953,6 +2953,15 @@ const settingsDlg = $('#settings');
 // What the dialog's sections held when it opened, so Save only sends what changed.
 let schedSaved = null;
 let histSaved = null;
+let titleSaved = null;
+
+/** Show the window title from /api/config's answer. */
+function applyTitle(config) {
+  const t = config.title || '';
+  document.title = t || 'KinSizeBaz';
+  $('#brand-name').textContent = t;
+  $('#brand-name').hidden = !t;
+}
 
 /** Fill the schedule section from /api/schedule's answer, optionally with the folder set to `path`. */
 function fillSchedule(c, path) {
@@ -2989,10 +2998,23 @@ function fillSchedule(c, path) {
 async function openSettings({ path } = {}) {
   schedErr.textContent = '';
   $('#hist-err').textContent = '';
-  const [c] = await Promise.all([
+  $('#title-err').textContent = '';
+  const [c, config] = await Promise.all([
     api('/api/schedule').catch((e) => e),
+    api('/api/config').catch((e) => e),
     loadHistoryInfo(),
   ]);
+  if (config instanceof Error) {
+    titleSaved = null;
+    $('#title-input').disabled = true;
+    $('#title-err').textContent = `Could not load the title: ${config.message}`;
+  } else {
+    applyTitle(config);
+    $('#title-input').value = config.title || '';
+    $('#title-input').disabled = config.title_locked;
+    $('#title-locked').hidden = !config.title_locked;
+    titleSaved = config.title_locked ? null : $('#title-input').value.trim();
+  }
   if (c instanceof Error) {
     schedSaved = null;
     $('#sched-fields').disabled = true;
@@ -3054,6 +3076,7 @@ $('#sched-browse').addEventListener('click', () => openPicker({
 $('#settings-save').addEventListener('click', async () => {
   schedErr.textContent = '';
   $('#hist-err').textContent = '';
+  $('#title-err').textContent = '';
   let ok = true;
   if (schedSaved !== null && scheduleBody() !== schedSaved) {
     try {
@@ -3082,6 +3105,21 @@ $('#settings-save').addEventListener('click', async () => {
     } catch (e) {
       ok = false;
       $('#hist-err').textContent = e.message;
+    }
+  }
+  const title = $('#title-input').value.trim();
+  if (titleSaved !== null && title !== titleSaved) {
+    try {
+      const config = await api('/api/title', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title }),
+      });
+      titleSaved = title;
+      applyTitle(config);
+    } catch (e) {
+      ok = false;
+      $('#title-err').textContent = e.message;
     }
   }
   if (ok) settingsDlg.close();
@@ -3160,6 +3198,7 @@ ctx.addEventListener('keydown', (e) => {
 (async function init() {
   try {
     const config = await api('/api/config');
+    applyTitle(config);
     const dl = $('#roots');
     for (const r of config.roots) {
       const o = el('option');

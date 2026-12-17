@@ -51,6 +51,7 @@ button, input { font: inherit; color: inherit; }
   padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; font-size: 15px; letter-spacing: .2px; }
+.brand-name { margin-left: 8px; font-weight: 500; color: var(--muted); }
 .scan-form { display: flex; gap: 8px; flex: 1 1 420px; max-width: 720px; }
 .scan-form input {
   flex: 1; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);

@@ -181,6 +181,16 @@ impl AppState {
         Ok(())
     }
 
+    /// The title set with `--title`, which overrides the one set in the UI.
+    fn locked_title(&self) -> Option<&str> {
+        self.args.title.as_deref().map(str::trim).filter(|t| !t.is_empty())
+    }
+
+    /// The browser window title; none means the default.
+    fn title(&self) -> Option<String> {
+        self.locked_title().map(str::to_string).or_else(|| self.settings.lock().unwrap().title.clone())
+    }
+
     /// How many folders each history summary keeps; 0: history is off.
     fn history_folders(&self) -> usize {
         self.settings.lock().unwrap().history_folders.unwrap_or(history::DEFAULT_FOLDERS)
@@ -316,6 +326,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/extensions", get(extensions))
         .route("/api/history", get(history_series))
         .route("/api/history/scans", get(history_scans))
+        .route("/api/title", axum::routing::put(put_title))
         .route("/api/history/settings", axum::routing::put(put_history_settings))
         .route("/api/history/records", get(history_records).delete(delete_history_records))
         .route("/api/changes", get(changes))
@@ -332,7 +343,31 @@ async fn config(State(st): State<Shared>) -> Json<serde_json::Value> {
         "roots": st.suggested_roots(),
         "restricted": !st.args.roots.is_empty(),
         "last_scanned": st.settings.lock().unwrap().last_scanned.as_ref().map(|p| p.display().to_string()),
+        "title": st.title(),
+        "title_locked": st.locked_title().is_some(),
+        "settings_path": st.settings_path.as_ref().map(|p| p.display().to_string()),
     }))
+}
+
+#[derive(Deserialize)]
+struct TitleIn {
+    /// Empty or missing: the default title.
+    title: Option<String>,
+}
+
+/// The longest window title, in characters.
+const MAX_TITLE: usize = 100;
+
+async fn put_title(State(st): State<Shared>, Json(req): Json<TitleIn>) -> Result<Json<serde_json::Value>, ApiError> {
+    if st.locked_title().is_some() {
+        return Err(ApiError(StatusCode::CONFLICT, "The title is set with KSB_TITLE or --title when the server starts".into()));
+    }
+    let title = req.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    if title.as_ref().is_some_and(|t| t.chars().count() > MAX_TITLE) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("Keep the title to {MAX_TITLE} characters")));
+    }
+    st.update_settings(|s| s.title = title).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(config(State(st)).await)
 }
 
 #[derive(Serialize)]

@@ -71,12 +71,17 @@ Linux only: the build fails on other platforms by design.
 | `--one-file-system` | `KSB_ONE_FILE_SYSTEM` | off | Don't cross mount points |
 | `--scan` | `KSB_SCAN` | | Folder to scan at startup |
 | `--rescan` | `KSB_RESCAN` | | Rescan the last scanned folder daily at a local time (`03:00`), weekly on a day at a local time (`sun 03:00`), or at an interval after the last scan ended (`30m`, `6h`, `1d`). Overrides, and locks, the schedule set in the UI |
+| `--title` | `KSB_TITLE` | `KinSizeBaz` | Browser window title, such as the server's name (`MyServer01`), to tell servers apart. Overrides, and locks, the title set in the UI |
 | `--config` | `KSB_CONFIG` | `~/.config/kinsizebaz/settings.json` | Where settings changed in the UI are saved |
 
 Rescans can also be scheduled from the UI (**Settings** button, the footer, or right-click a
 folder). That schedule is saved in the settings file. With **Scan at startup** (on by default), the
 server scans the schedule's folder, or the last scanned one, when it starts, so results are
 ready after a restart.
+
+To tell servers apart, set a window title such as `MyServer01` under **Window title** in
+**Settings**, or with `KSB_TITLE`. It shows in the browser's title bar and tab, and next to
+KinSizeBaz at the top of the page.
 
 During a scheduled rescan the previous results stay on screen until the new scan
 finishes, and are kept if it is cancelled or fails. Results are held in memory only,
@@ -149,7 +154,8 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/config` | Suggested roots, platform capabilities |
+| GET | `/api/config` | Suggested roots, platform capabilities, window title |
+| PUT | `/api/title` `{"title": "MyServer01"}` | Window title; empty for the default (409 when set with `--title`) |
 | POST | `/api/scan` `{"path": "..."}` | Start a scan (replaces the current one) |
 | POST | `/api/scan/cancel` | Cancel; partial results are kept |
 | GET | `/api/status` | Progress counters and state |

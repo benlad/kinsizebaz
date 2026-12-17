@@ -42,6 +42,11 @@ pub struct Args {
     #[arg(long, env = "KSB_RESCAN", value_parser = schedule::parse)]
     pub rescan: Option<schedule::Schedule>,
 
+    /// Browser window title, such as the server's name.
+    /// Overrides (and locks) the title set in the UI.
+    #[arg(long, env = "KSB_TITLE")]
+    pub title: Option<String>,
+
     /// Settings file for options changed in the UI.
     /// [default: $XDG_CONFIG_HOME/kinsizebaz/settings.json or ~/.config/kinsizebaz/settings.json]
     #[arg(long, env = "KSB_CONFIG")]
