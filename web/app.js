@@ -3143,16 +3143,52 @@ function closeMenu() {
   ctx.hidden = true;
 }
 
+/** Copy `text`; navigator.clipboard only exists on https and localhost, so fall back to a selection. */
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* fall back */ }
+  }
+  const ta = el('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { /* not allowed */ }
+  ta.remove();
+  return ok;
+}
+
+const COPY_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H3A1.5 1.5 0 0 0 1.5 3v6A1.5 1.5 0 0 0 3 10.5h.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
+const CHECK_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 function openMenu(x, y, path) {
   const entries = [
     ['Scan this folder', () => { pathInput.value = path; startScan(path); }],
     ['Set as scan folder', () => { pathInput.value = path; pathInput.focus(); }],
     ['Rescan this folder on a schedule…', () => openSettings({ path })],
   ];
-  if (navigator.clipboard) entries.push(['Copy path', () => navigator.clipboard.writeText(path)]);
   ctx.textContent = '';
-  const head = el('div', 'ctx-head', path);
-  head.title = path;
+  const head = el('div', 'ctx-head');
+  const name = el('span', 'ctx-path', path);
+  name.title = path;
+  const copy = el('button', 'ctx-copy');
+  copy.type = 'button';
+  copy.title = 'Copy path';
+  copy.setAttribute('aria-label', 'Copy path');
+  copy.innerHTML = COPY_ICON;
+  copy.addEventListener('click', async () => {
+    const ok = await copyText(path);
+    copy.innerHTML = ok ? CHECK_ICON : COPY_ICON;
+    copy.title = ok ? 'Copied' : 'Could not copy: select the path and copy it';
+    copy.classList.toggle('done', ok);
+    if (ok) setTimeout(() => { if (ctx.contains(copy)) closeMenu(); }, 700);
+  });
+  head.append(name, copy);
   ctx.append(head);
   for (const [label, action] of entries) {
     const b = el('button', null, label);
@@ -3165,7 +3201,7 @@ function openMenu(x, y, path) {
   const r = ctx.getBoundingClientRect();
   ctx.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
   ctx.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
-  ctx.querySelector('button').focus();
+  ctx.querySelector('button[role="menuitem"]').focus();
 }
 
 treeEl.addEventListener('contextmenu', (e) => {

@@ -259,11 +259,15 @@ button:disabled { opacity: .5; cursor: default; }
 }
 .ctx[hidden] { display: none; }
 .ctx-head {
-  padding: 4px 10px 6px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); margin-bottom: 4px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace;
+  display: flex; align-items: center; gap: 6px;
+  padding: 2px 4px 4px 10px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); margin-bottom: 4px;
 }
+.ctx-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; user-select: all; }
 .ctx button { border: 0; background: none; text-align: left; padding: 6px 10px; border-radius: 5px; }
 .ctx button:hover, .ctx button:focus-visible { background: var(--hover); outline: none; }
+.ctx .ctx-copy { flex: none; display: grid; place-items: center; padding: 4px; color: var(--muted); }
+.ctx .ctx-copy:hover, .ctx .ctx-copy:focus-visible { color: var(--text); }
+.ctx .ctx-copy.done { color: var(--grow); }
 
 /* Footer bar */
 .footbar {
