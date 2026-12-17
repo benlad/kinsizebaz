@@ -1,6 +1,6 @@
 # Run KinSizeBaz from the published image:
 #   docker compose up -d
-# then open http://127.0.0.1:8080 and scan /host.
+# then open http://127.0.0.1:8080 and scan / (the host's root, mounted at /host).
 # To build the image from this source instead, see docker-compose.build.yml.
 services:
   kinsizebaz:
@@ -9,18 +9,19 @@ services:
       # Bound to localhost only: the UI shows file names from the whole host.
       - "127.0.0.1:8080:8080"
     volumes:
-      # The host's filesystem, read-only. Only /host may be scanned.
+      # The host's filesystem, read-only. Only /host may be scanned; the UI shows its paths as
+      # they are on the host (/media, not /host/media).
       - /:/host:ro
-      # Settings changed in the UI (rescan schedule, last scanned folder) and scan history.
-      - kinsizebaz-data:/data
+      # Settings changed in the UI (settings.json) and scan history (history/), kept in ./data
+      # next to this file. Any host folder will do.
+      - ./data:/data
     environment:
       # Time zone for scheduled rescans ("daily at 03:00" means 03:00 here).
       TZ: ${TZ:-UTC}
+      # Options take the container's paths, under /host:
       # KSB_SCAN: /host            # scan on startup
+      # KSB_EXCLUDE: /host/var/lib/docker   # folders to skip (comma-separated)
       # KSB_RESCAN: "03:00"        # fixed schedule: "03:00", "sun 03:00" or "6h" (locks the one in the UI)
       # KSB_ONE_FILE_SYSTEM: "true"
       # KSB_TITLE: MyServer01      # browser window title (locks the one in the UI)
     restart: unless-stopped
-
-volumes:
-  kinsizebaz-data:

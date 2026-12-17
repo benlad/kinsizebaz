@@ -23,6 +23,12 @@ pub struct Args {
     #[arg(long, env = "KSB_ROOTS", value_delimiter = ',')]
     pub roots: Vec<PathBuf>,
 
+    /// Where the host's root folder is mounted when running in a container (the Docker image
+    /// sets /host). Paths are then shown, copied and entered as they are on the host:
+    /// /media, not /host/media. Options on the command line still use the container's paths.
+    #[arg(long, env = "KSB_HOST_ROOT")]
+    pub host_root: Option<PathBuf>,
+
     /// Comma-separated directories to skip. Pseudo filesystems (/proc, /sys, ...) are always skipped.
     #[arg(long, env = "KSB_EXCLUDE", value_delimiter = ',')]
     pub exclude: Vec<PathBuf>,

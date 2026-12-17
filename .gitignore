@@ -1,1 +1,3 @@
 /target
+# Settings and scan history when run with docker-compose.yml from here
+/data

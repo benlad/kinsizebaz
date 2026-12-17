@@ -52,9 +52,11 @@ COPY --from=build /kinsizebaz /usr/local/bin/kinsizebaz
 # Mount the host filesystem (read-only) at /host. Only /host may be scanned.
 # Pseudo filesystems under it (/host/proc, /host/sys, ...) are skipped automatically.
 # Settings changed in the UI (rescan schedule, last scanned folder) and scan history live in /data:
-# mount a volume there to keep them across container restarts.
+# mount a host folder (or a volume) there to keep them when the container is replaced.
+# KSB_HOST_ROOT: show and accept paths as they are on the host (/media, not /host/media).
 ENV KSB_BIND=0.0.0.0:8080 \
     KSB_ROOTS=/host \
+    KSB_HOST_ROOT=/host \
     KSB_CONFIG=/data/settings.json
 VOLUME /data
 EXPOSE 8080

@@ -270,9 +270,24 @@ impl AppState {
             .any(|r| r.canonicalize().is_ok_and(|r| path.starts_with(r)))
     }
 
+    /// Where the host's `/` is mounted (`--host-root`), if anywhere but `/`.
+    fn host_root(&self) -> Option<&Path> {
+        self.args.host_root.as_deref().filter(|h| h.is_absolute() && h.parent().is_some())
+    }
+
+    /// A path as the user knows it: on the host, with `--host-root` taken off.
+    pub fn show(&self, p: impl AsRef<Path>) -> String {
+        show_on_host(self.host_root(), p.as_ref())
+    }
+
+    /// A path the user gave (on the host) as this process sees it, under `--host-root`.
+    pub fn take(&self, s: &str) -> PathBuf {
+        take_from_host(self.host_root(), s)
+    }
+
     fn suggested_roots(&self) -> Vec<String> {
         if !self.args.roots.is_empty() {
-            return self.args.roots.iter().map(|p| p.display().to_string()).collect();
+            return self.args.roots.iter().map(|p| self.show(p)).collect();
         }
         let mut v = vec!["/".to_string()];
         if let Some(home) = std::env::var_os("HOME") {
@@ -288,6 +303,25 @@ impl AppState {
 }
 
 type Shared = Arc<AppState>;
+
+/// `p` with the host's mount point `host` taken off: /host/media -> /media, /host -> /.
+fn show_on_host(host: Option<&Path>, p: &Path) -> String {
+    match host.and_then(|h| p.strip_prefix(h).ok()) {
+        Some(rest) => Path::new("/").join(rest).display().to_string(),
+        None => p.display().to_string(),
+    }
+}
+
+/// A host path under the mount point `host`: /media -> /host/media, / -> /host. Relative paths are
+/// left alone (and refused later).
+fn take_from_host(host: Option<&Path>, s: &str) -> PathBuf {
+    let p = PathBuf::from(s.trim());
+    match (host, p.strip_prefix("/")) {
+        (Some(h), Ok(rest)) if rest.as_os_str().is_empty() => h.to_path_buf(),
+        (Some(h), Ok(rest)) => h.join(rest),
+        _ => p,
+    }
+}
 
 pub struct ApiError(pub StatusCode, pub String);
 
@@ -342,7 +376,7 @@ async fn config(State(st): State<Shared>) -> Json<serde_json::Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "roots": st.suggested_roots(),
         "restricted": !st.args.roots.is_empty(),
-        "last_scanned": st.settings.lock().unwrap().last_scanned.as_ref().map(|p| p.display().to_string()),
+        "last_scanned": st.settings.lock().unwrap().last_scanned.as_ref().map(|p| st.show(p)),
         "title": st.title(),
         "title_locked": st.locked_title().is_some(),
         "settings_path": st.settings_path.as_ref().map(|p| p.display().to_string()),
@@ -414,22 +448,22 @@ async fn status(State(st): State<Shared>) -> Json<StatusOut> {
         instance: st.instance,
         id: s.id,
         state: s.state.as_str(),
-        root: s.root.clone(),
+        root: s.root.as_ref().map(|r| st.show(r)),
         error: s.error.clone(),
         files: p.files.load(Relaxed),
         dirs: p.dirs.load(Relaxed),
         bytes: p.bytes.load(Relaxed),
         errors: p.errors.load(Relaxed),
         elapsed_ms: if running { s.started.elapsed() } else { s.elapsed }.as_millis() as u64,
-        current: if running { p.current.lock().map(|c| c.clone()).unwrap_or_default() } else { String::new() },
+        current: if running { p.current.lock().map(|c| st.show(&*c)).unwrap_or_default() } else { String::new() },
         has_results: s.tree.is_some(),
         results_at: s.tree_at.map(unix),
-        results_root: s.tree_root.clone(),
+        results_root: s.tree_root.as_ref().map(|r| st.show(r)),
         scheduled: s.scheduled,
         rescan: st.schedule().map(|r| r.to_string()),
         next_rescan: st.next_rescan.lock().unwrap().map(unix),
         rescan_target: if st.schedule().is_some() {
-            st.rescan.read().unwrap().path.clone().or_else(|| s.root.as_ref().map(PathBuf::from)).map(|p| p.display().to_string())
+            st.rescan.read().unwrap().path.clone().or_else(|| s.root.as_ref().map(PathBuf::from)).map(|p| st.show(p))
         } else {
             None
         },
@@ -447,7 +481,7 @@ struct ScanReq {
 }
 
 async fn start_scan(State(st): State<Shared>, Json(req): Json<ScanReq>) -> Result<Json<serde_json::Value>, ApiError> {
-    let path = PathBuf::from(req.path.trim());
+    let path = st.take(&req.path);
     // Check first, so a running scan is not stopped for a folder that cannot be scanned.
     check_scan_path(&st, &path)?;
     let reuse = if req.reuse { take_for_reuse(&st, &path).await } else { None };
@@ -498,10 +532,10 @@ fn check_scan_path(st: &AppState, path: &Path) -> Result<(), ApiError> {
         return Err(ApiError(StatusCode::BAD_REQUEST, "Enter a folder to scan".into()));
     }
     if !path.is_dir() {
-        return Err(ApiError(StatusCode::BAD_REQUEST, format!("Not a readable folder: {}", path.display())));
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("Not a readable folder: {}", st.show(path))));
     }
     if !st.is_allowed(&path) {
-        return Err(ApiError(StatusCode::FORBIDDEN, format!("Scanning {} is not allowed on this server", path.display())));
+        return Err(ApiError(StatusCode::FORBIDDEN, format!("Scanning {} is not allowed on this server", st.show(path))));
     }
     Ok(())
 }
@@ -801,7 +835,7 @@ fn history_scans_out(st: &AppState) -> HistoryScansOut {
     HistoryScansOut {
         scans: root.as_deref().map(|r| st.history.list(r)).unwrap_or_default(),
         bytes: root.as_deref().map(|r| st.history.bytes(r)).unwrap_or(0),
-        root,
+        root: root.as_deref().map(|r| st.show(r)),
         current,
         folders: st.history_folders(),
         default_folders: history::DEFAULT_FOLDERS,
@@ -1200,17 +1234,17 @@ async fn browse(State(st): State<Shared>, Query(q): Query<BrowseQuery>) -> Resul
         } else {
             st.args.roots.clone()
         };
-        return Ok(Json(tops.into_iter().map(|p| BrowseDir { name: p.display().to_string(), path: p.display().to_string() }).collect()));
+        return Ok(Json(tops.into_iter().map(|p| BrowseDir { name: st.show(&p), path: st.show(&p) }).collect()));
     }
-    let path = PathBuf::from(&q.path);
+    let path = st.take(&q.path);
     if !path.is_absolute() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "Path must be absolute".into()));
     }
     if !st.is_allowed(&path) {
-        return Err(ApiError(StatusCode::FORBIDDEN, format!("Browsing {} is not allowed on this server", path.display())));
+        return Err(ApiError(StatusCode::FORBIDDEN, format!("Browsing {} is not allowed on this server", st.show(&path))));
     }
     tokio::task::spawn_blocking(move || {
-        let rd = std::fs::read_dir(&path).map_err(|e| ApiError(StatusCode::FORBIDDEN, format!("Cannot read {}: {e}", path.display())))?;
+        let rd = std::fs::read_dir(&path).map_err(|e| ApiError(StatusCode::FORBIDDEN, format!("Cannot read {}: {e}", st.show(&path))))?;
         let pseudo = scanner::pseudo_fs_mounts();
         let mut dirs: Vec<BrowseDir> = rd
             .filter_map(Result::ok)
@@ -1219,7 +1253,8 @@ async fn browse(State(st): State<Shared>, Query(q): Query<BrowseQuery>) -> Resul
             .filter(|p| !pseudo.contains(p))
             .filter_map(|p| {
                 let name = p.file_name()?.to_str()?.to_string();
-                Some(BrowseDir { name, path: p.to_str()?.to_string() })
+                p.to_str()?;
+                Some(BrowseDir { name, path: st.show(&p) })
             })
             .collect();
         dirs.sort_by_cached_key(|d| (d.name.starts_with('.'), d.name.to_lowercase()));
@@ -1253,8 +1288,8 @@ fn schedule_out(st: &AppState) -> ScheduleOut {
     ScheduleOut {
         rescan: cfg.schedule.map(|s| s.spec()),
         label: cfg.schedule.map(|s| s.to_string()),
-        path: cfg.path.map(|p| p.display().to_string()),
-        target: st.rescan_info().target.map(|p| p.display().to_string()),
+        path: cfg.path.map(|p| st.show(p)),
+        target: st.rescan_info().target.map(|p| st.show(p)),
         next_rescan: st.next_rescan.lock().unwrap().map(unix),
         locked: st.rescan_locked,
         settings_path: st.settings_path.as_ref().map(|p| p.display().to_string()),
@@ -1283,16 +1318,16 @@ async fn put_schedule(State(st): State<Shared>, Json(req): Json<ScheduleIn>) -> 
     }
     let spec = req.rescan.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
     let schedule = spec.as_deref().map(schedule::parse).transpose().map_err(bad)?;
-    let path = req.path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).map(PathBuf::from);
+    let path = req.path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).map(|p| st.take(&p));
     if let Some(p) = &path {
         if !p.is_absolute() {
             return Err(bad("The folder must be an absolute path".into()));
         }
         if !p.is_dir() {
-            return Err(bad(format!("Not a readable folder: {}", p.display())));
+            return Err(bad(format!("Not a readable folder: {}", st.show(p))));
         }
         if !st.is_allowed(p) {
-            return Err(ApiError(StatusCode::FORBIDDEN, format!("Scanning {} is not allowed on this server", p.display())));
+            return Err(ApiError(StatusCode::FORBIDDEN, format!("Scanning {} is not allowed on this server", st.show(p))));
         }
     }
     st.update_settings(|s| {
@@ -1500,4 +1535,27 @@ async fn scatter(State(st): State<Shared>, Query(q): Query<ScatterQuery>) -> Res
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .map(Json)
     .ok_or_else(|| not_found("Folder not found in scan"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_paths() {
+        let h = Some(Path::new("/host"));
+        assert_eq!(show_on_host(h, Path::new("/host/media/photos")), "/media/photos");
+        assert_eq!(show_on_host(h, Path::new("/host")), "/");
+        // Outside the mount (and not a prefix match on the name): unchanged.
+        assert_eq!(show_on_host(h, Path::new("/hostile/x")), "/hostile/x");
+        assert_eq!(show_on_host(h, Path::new("/data")), "/data");
+        assert_eq!(show_on_host(None, Path::new("/host/media")), "/host/media");
+
+        assert_eq!(take_from_host(h, " /media/photos "), PathBuf::from("/host/media/photos"));
+        assert_eq!(take_from_host(h, "/"), PathBuf::from("/host"));
+        assert_eq!(take_from_host(h, "media"), PathBuf::from("media"));
+        assert_eq!(take_from_host(None, "/media"), PathBuf::from("/media"));
+        // Round trip.
+        assert_eq!(show_on_host(h, &take_from_host(h, "/srv/a b")), "/srv/a b");
+    }
 }

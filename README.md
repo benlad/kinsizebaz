@@ -66,13 +66,17 @@ or without compose:
 
 ```sh
 docker run -d --name kinsizebaz -p 127.0.0.1:8080:8080 \
-  -v /:/host:ro -v kinsizebaz-data:/data -e TZ=Europe/London \
+  -v /:/host:ro -v "$PWD/data:/data" -e TZ=Europe/London \
   --restart unless-stopped ghcr.io/benlad/kinsizebaz:latest
 ```
 
-- The host's `/` is mounted read-only at `/host`; only `/host` may be scanned.
-- Settings from the UI (rescan schedule, last folder) and the scan history are saved in the
-  `/data` volume.
+- The host's `/` is mounted read-only at `/host`; only `/host` may be scanned. The image sets
+  `KSB_HOST_ROOT=/host`, so the UI shows and copies paths as they are on the host (`/media`, not
+  `/host/media`), and you enter them that way too. Options such as `KSB_EXCLUDE` and `KSB_SCAN`
+  still take the container's paths (`/host/var/lib/docker`).
+- Settings from the UI (rescan schedule, last folder) and the scan history are saved in
+  `/data`, which both examples mount from `./data` on the host (`settings.json` and `history/`).
+  Without a mount there, they are lost when the container is removed.
 - Set `TZ` so a daily or weekly rescan time means your local time (the default is UTC).
 - Any [option](#options) can be set by its environment variable, for example `KSB_RESCAN=03:00`.
 
@@ -99,6 +103,7 @@ Linux only: the build fails on other platforms by design.
 |---|---|---|---|
 | `--bind` | `KSB_BIND` | `127.0.0.1:8080` | Listen address |
 | `--roots` | `KSB_ROOTS` | (any) | Comma-separated folders that may be scanned |
+| `--host-root` | `KSB_HOST_ROOT` | (none; `/host` in the image) | Where the host's `/` is mounted in a container. Paths in the UI and the API are then the host's (`/media`, not `/host/media`) |
 | `--exclude` | `KSB_EXCLUDE` | | Extra folders to skip |
 | `--one-file-system` | `KSB_ONE_FILE_SYSTEM` | off | Don't cross mount points |
 | `--scan` | `KSB_SCAN` | | Folder to scan at startup |
