@@ -35,6 +35,8 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 
 ![Strata view: file age as layers](docs/screenshots/strata.png)
 
+![Scatter: each subfolder placed by when its files were last used, sized by its size](docs/screenshots/scatter.png)
+
 ![Changes since an earlier scan, and the Change column in the folder tree](docs/screenshots/changes.png)
 
 ![History: a folder's size over time, stacked by its largest subfolders](docs/screenshots/history.png)
@@ -42,9 +44,11 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 <details>
 <summary>More screenshots</summary>
 
+![Largest files](docs/screenshots/largest-files.png)
+
 ![File types](docs/screenshots/file-types.png)
 
-![Largest files](docs/screenshots/largest-files.png)
+![Saved scans: the list above the History chart, for comparing and deleting scans](docs/screenshots/saved-scans.png)
 
 </details>
 
