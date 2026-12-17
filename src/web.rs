@@ -599,6 +599,79 @@ struct NodeQuery {
     /// Add each folder's change since this history summary (unix time; 0 or "last": the latest
     /// one before the current results).
     since: Option<String>,
+    /// Order of the children; `limit` keeps the first ones in this order.
+    #[serde(default)]
+    sort: SortKey,
+    /// asc or desc; the default is A to Z for names, largest (or newest) first for the rest.
+    order: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SortKey {
+    #[default]
+    Size,
+    Name,
+    Alloc,
+    Files,
+    Dirs,
+    Mtime,
+    /// Change since the compared summary (needs `since`).
+    Change,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Sort {
+    key: SortKey,
+    desc: bool,
+}
+
+impl Sort {
+    /// `children` in this order. Entries without the value (files for the folder counts, folders
+    /// with no known change) go last either way; ties go largest first.
+    fn apply<'a>(self, children: &'a [Node], base: Option<(&Baseline, &str)>) -> Vec<&'a Node> {
+        let mut v: Vec<&Node> = children.iter().collect();
+        if self.key == SortKey::Size && self.desc {
+            return v; // the scan's own order
+        }
+        let tie = |a: &Node, b: &Node| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name));
+        if self.key == SortKey::Name {
+            v.sort_by_cached_key(|c| c.name.to_lowercase());
+            if self.desc {
+                v.reverse();
+            }
+            return v;
+        }
+        let key = |c: &Node| -> Option<i64> {
+            match self.key {
+                SortKey::Size => Some(c.size as i64),
+                SortKey::Alloc => Some(c.allocated as i64),
+                SortKey::Files => c.is_dir.then_some(c.files as i64),
+                SortKey::Dirs => c.is_dir.then_some(c.dirs as i64),
+                SortKey::Mtime => Some(c.mtime),
+                SortKey::Change => {
+                    let (b, rel) = base?;
+                    c.is_dir.then(|| b.change(&child_rel(rel, &c.name), c.size)).flatten().map(|x| x.0)
+                }
+                SortKey::Name => None,
+            }
+        };
+        let mut keyed: Vec<(Option<i64>, &Node)> = v.drain(..).map(|c| (key(c), c)).collect();
+        keyed.sort_by(|(ka, a), (kb, b)| {
+            match (ka, kb) {
+                (Some(x), Some(y)) => if self.desc { y.cmp(x) } else { x.cmp(y) },
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+            .then_with(|| tie(a, b))
+        });
+        keyed.into_iter().map(|(_, c)| c).collect()
+    }
+}
+
+fn child_rel(rel: &str, name: &str) -> String {
+    if rel.is_empty() { name.to_string() } else { format!("{rel}/{name}") }
 }
 
 #[derive(Serialize)]
@@ -634,7 +707,7 @@ fn is_zero<T: Default + PartialEq>(v: &T) -> bool {
 }
 
 /// `base`: the summary to show changes against, and `n`'s path relative to the scan root.
-fn node_out<'a>(n: &'a Node, depth: u32, limit: usize, min_size: u64, base: Option<(&Baseline, &str)>) -> NodeOut<'a> {
+fn node_out<'a>(n: &'a Node, depth: u32, limit: usize, min_size: u64, base: Option<(&Baseline, &str)>, sort: Sort) -> NodeOut<'a> {
     let change = base.filter(|_| n.is_dir).and_then(|(b, rel)| b.change(rel, n.size));
     let mut out = NodeOut {
         name: &n.name,
@@ -653,18 +726,18 @@ fn node_out<'a>(n: &'a Node, depth: u32, limit: usize, min_size: u64, base: Opti
         new: change.is_some_and(|c| c.1),
     };
     if depth > 0 && n.is_dir {
-        let shown: Vec<_> = n
-            .children
-            .iter()
+        let shown: Vec<_> = sort
+            .apply(&n.children, base)
+            .into_iter()
+            .filter(|c| c.size >= min_size)
             .take(limit)
-            .take_while(|c| c.size >= min_size)
             .map(|c| {
-                let crel = base.map(|(_, rel)| if rel.is_empty() { c.name.to_string() } else { format!("{rel}/{}", c.name) });
-                node_out(c, depth - 1, limit, min_size, base.zip(crel.as_deref()).map(|((b, _), r)| (b, r)))
+                let crel = base.map(|(_, rel)| child_rel(rel, &c.name));
+                node_out(c, depth - 1, limit, min_size, base.zip(crel.as_deref()).map(|((b, _), r)| (b, r)), sort)
             })
             .collect();
         out.more = n.children.len() - shown.len();
-        out.more_size = n.children[shown.len()..].iter().map(|c| c.size).sum();
+        out.more_size = n.children.iter().map(|c| c.size).sum::<u64>() - shown.iter().map(|c| c.size).sum::<u64>();
         out.children = Some(shown);
     }
     out
@@ -688,7 +761,14 @@ async fn node(State(st): State<Shared>, Query(q): Query<NodeQuery>) -> Result<Re
     let limit = q.limit.unwrap_or(1000).clamp(1, 5000);
     let min_size = (n.size as f64 * q.min_frac.unwrap_or(0.0).clamp(0.0, 1.0)) as u64;
     let rel = q.path.trim_matches('/');
-    Ok(Json(node_out(n, depth, limit, min_size, base.as_deref().map(|b| (b, rel)))).into_response())
+    let desc = match q.order.as_deref() {
+        Some("asc") => false,
+        Some("desc") => true,
+        Some(o) => return Err(ApiError(StatusCode::BAD_REQUEST, format!("Unknown order {o:?}: use asc or desc"))),
+        None => q.sort != SortKey::Name,
+    };
+    let sort = Sort { key: q.sort, desc };
+    Ok(Json(node_out(n, depth, limit, min_size, base.as_deref().map(|b| (b, rel)), sort)).into_response())
 }
 
 // ---------- history ----------

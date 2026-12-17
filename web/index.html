@@ -35,8 +35,14 @@
   <main>
     <section class="pane tree-pane">
       <div class="row head">
-        <div>Name</div><div class="num">Size</div><div class="c-pct">% of parent</div><div id="change-head" class="num c-change">Change</div>
-        <div class="num c-alloc">On disk</div><div class="num c-files">Files</div><div class="num c-dirs">Folders</div><div class="c-mod">Modified</div>
+        <div><button type="button" class="sort" data-sort="name">Name</button></div>
+        <div class="num"><button type="button" class="sort" data-sort="size">Size</button></div>
+        <div class="c-pct" title="Sorted with Size">% of parent</div>
+        <div id="change-head" class="num c-change"><button type="button" class="sort" data-sort="change">Change</button></div>
+        <div class="num c-alloc"><button type="button" class="sort" data-sort="alloc">On disk</button></div>
+        <div class="num c-files"><button type="button" class="sort" data-sort="files">Files</button></div>
+        <div class="num c-dirs"><button type="button" class="sort" data-sort="dirs">Folders</button></div>
+        <div class="c-mod"><button type="button" class="sort" data-sort="mtime">Modified</button></div>
       </div>
       <div id="up-row" class="row up" role="button" tabindex="0" hidden></div>
       <div id="tree" role="tree"></div>

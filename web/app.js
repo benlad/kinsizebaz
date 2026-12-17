@@ -565,8 +565,15 @@ function liveRow(node, rel, depth, parentSize, out) {
 
   if (open && node.children) {
     const items = node.children.map((c) => ({ c, size: c.size }));
-    if (node.loose > 0) items.push({ loose: true, size: node.loose });
-    items.sort((a, b) => b.size - a.size);
+    const bySize = treeSort.key === 'size' && treeSort.desc;
+    if (bySize) {
+      if (node.loose > 0) items.push({ loose: true, size: node.loose });
+      items.sort((a, b) => b.size - a.size);
+    } else {
+      items.sort((a, b) => liveCompare(a.c, b.c));
+      // The folder's own files are not a folder: after the folders.
+      if (node.loose > 0) items.push({ loose: true, size: node.loose });
+    }
     for (const x of items) {
       if (!x.loose) { liveRow(x.c, join(rel, x.c.name), depth + 1, node.size, out); continue; }
       const r = el('div', 'row more');
@@ -768,23 +775,99 @@ function makeItem(node, rel, depth, parentSize) {
   return wrap;
 }
 
+/** Fill (or, after a sort change, reorder) `it`'s children; rows already made are kept, open or not. */
 function renderChildren(it, data) {
+  const wraps = [];
+  const rels = new Set();
   for (const c of data.children || []) {
-    it.kids.append(makeItem(c, join(it.rel, c.name), it.depth + 1, data.size));
+    const rel = join(it.rel, c.name);
+    rels.add(rel);
+    const old = items.get(rel);
+    wraps.push(old ? old.row.parentElement : makeItem(c, rel, it.depth + 1, data.size));
   }
+  // Children no longer shown (past the limit in the new order), and everything under them.
+  for (const r of it.childRels || []) {
+    if (rels.has(r)) continue;
+    for (const k of [...items.keys()]) if (k === r || k.startsWith(`${r}/`)) items.delete(k);
+  }
+  it.childRels = rels;
   if (data.more) {
     const row = el('div', 'row more');
     const name = el('div', 'name');
     name.style.paddingLeft = `${(it.depth + 1) * 16 + 20}px`;
-    name.append(el('span', 'label', `${fmtNum(data.more)} more smaller items`));
+    const smaller = treeSort.key === 'size' && treeSort.desc;
+    name.append(el('span', 'label', `${fmtNum(data.more)} more ${smaller ? 'smaller ' : ''}items`));
     row.append(name, el('div', 'num', fmtSize(data.more_size)), pctCell(data.more_size, data.size));
-    it.kids.append(row);
+    wraps.push(row);
+  }
+  it.kids.replaceChildren(...wraps);
+}
+
+// ---------- tree sort ----------
+/** Default direction per column: names A to Z, the rest largest (or newest) first. */
+const sortDesc = (key) => key !== 'name';
+let treeSort = (() => {
+  const s = loadView().treeSort;
+  const keys = ['name', 'size', 'change', 'alloc', 'files', 'dirs', 'mtime'];
+  return s && keys.includes(s.key) ? { key: s.key, desc: !!s.desc } : { key: 'size', desc: true };
+})();
+let sortGen = 0;
+
+/** The /api/node parameters for the tree's order (none for the default, largest first). */
+const sortQuery = () =>
+  (treeSort.key === 'size' && treeSort.desc ? '' : `&sort=${treeSort.key}&order=${treeSort.desc ? 'desc' : 'asc'}`);
+
+/** Order live-tree nodes like the server orders the tree; folders without the value go last. */
+function liveCompare(a, b) {
+  const { key, desc } = treeSort;
+  if (key === 'name') {
+    const c = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    return desc ? -c : c;
+  }
+  // Live folders have no modified time or change yet: largest first.
+  const field = { size: 'size', alloc: 'alloc', files: 'files', dirs: 'dirs' }[key];
+  if (!field) return b.size - a.size;
+  const c = (a[field] ?? -Infinity) - (b[field] ?? -Infinity);
+  return (desc ? -c : c) || b.size - a.size;
+}
+
+function renderSortHeader() {
+  for (const b of document.querySelectorAll('.tree-pane .row.head .sort')) {
+    const on = b.dataset.sort === treeSort.key;
+    const cell = b.parentElement;
+    if (on) cell.setAttribute('aria-sort', treeSort.desc ? 'descending' : 'ascending');
+    else cell.removeAttribute('aria-sort');
+    b.classList.toggle('on', on);
+    const dir = on && treeSort.desc ? 'descending' : 'ascending';
+    b.title = on ? `Sorted ${dir}: click to reverse` : `Sort by ${b.textContent.trim()}`;
   }
 }
 
+/** Sort by `key`: a new column starts in its default direction, the same one reverses. */
+async function setTreeSort(key) {
+  treeSort = treeSort.key === key ? { key, desc: !treeSort.desc } : { key, desc: sortDesc(key) };
+  saveView({ treeSort });
+  renderSortHeader();
+  if (liveData) { renderLive(); return; }
+  // Reorder every loaded folder, keeping which ones are open and the selection.
+  const gen = ++sortGen;
+  const loaded = [...items.values()].filter((it) => it.loaded);
+  const results = await Promise.all(loaded.map((it) =>
+    api(nodeUrl(it.rel, `&depth=1&limit=500${sinceQuery()}${sortQuery()}`)).catch(() => null)));
+  if (gen !== sortGen) return; // sorted again meanwhile
+  loaded.forEach((it, i) => { if (results[i] && items.get(it.rel) === it) renderChildren(it, results[i]); });
+  const sel = selected != null && items.get(selected);
+  if (sel) sel.row.scrollIntoView({ block: 'nearest' });
+}
+
+for (const b of document.querySelectorAll('.tree-pane .row.head .sort')) {
+  b.addEventListener('click', () => setTreeSort(b.dataset.sort).catch((e) => console.error(e)));
+}
+renderSortHeader();
+
 async function expand(it) {
   if (!it.loaded) {
-    const data = await api(nodeUrl(it.rel, `&depth=1&limit=500${sinceQuery()}`));
+    const data = await api(nodeUrl(it.rel, `&depth=1&limit=500${sinceQuery()}${sortQuery()}`));
     renderChildren(it, data);
     it.loaded = true;
   }
@@ -809,7 +892,7 @@ async function loadTree() {
   treeEl.textContent = '';
   let root;
   try {
-    root = await api(nodeUrl('', `&depth=1&limit=500${sinceQuery()}`));
+    root = await api(nodeUrl('', `&depth=1&limit=500${sinceQuery()}${sortQuery()}`));
   } catch (e) {
     emptyEl.textContent = e.message;
     emptyEl.hidden = false;
@@ -980,9 +1063,68 @@ function refreshDetail() {
   }
 }
 
-function headRow(table, cols) {
+// ---------- sortable tables ----------
+/** Sort keys of the File types and Largest files tables; `asc`: keys that start A to Z. */
+const TABLE_SORTS = {
+  ext: { view: 'extSort', keys: { ext: (x) => x.ext || '', size: (x) => x.size, files: (x) => x.files }, asc: ['ext'] },
+  top: {
+    view: 'topSort',
+    keys: { name: (f) => f.path.slice(f.path.lastIndexOf('/') + 1), size: (f) => f.size, alloc: (f) => f.alloc, mtime: (f) => f.mtime },
+    asc: ['name'],
+  },
+};
+/** The current sort of each table, largest first unless chosen otherwise (remembered). */
+const tableSort = {};
+for (const [id, t] of Object.entries(TABLE_SORTS)) {
+  const s = loadView()[t.view];
+  tableSort[id] = s && s.key in t.keys ? { key: s.key, desc: !!s.desc } : { key: 'size', desc: true };
+}
+/** Redraws each table from its last data, after a sort change. */
+const tableRefill = {};
+
+/** `list` in table `id`'s order; ties largest first. */
+function sortRows(id, list) {
+  const { key, desc } = tableSort[id];
+  const get = TABLE_SORTS[id].keys[key];
+  return [...list].sort((a, b) => {
+    const x = get(a);
+    const y = get(b);
+    const c = typeof x === 'string' ? x.localeCompare(y, undefined, { sensitivity: 'base', numeric: true }) : x - y;
+    return (desc ? -c : c) || b.size - a.size;
+  });
+}
+
+function setTableSort(id, key) {
+  const s = tableSort[id];
+  const t = TABLE_SORTS[id];
+  tableSort[id] = s.key === key ? { key, desc: !s.desc } : { key, desc: !t.asc.includes(key) };
+  saveView({ [t.view]: tableSort[id] });
+  if (tableRefill[id]) tableRefill[id]();
+  // The header was redrawn: keep the focus on the clicked column.
+  const b = document.querySelector(`#${id}-table th .sort[data-sort="${key}"]`);
+  if (b) b.focus({ focusVisible: false });
+}
+
+/** Header row; `cols` are [label, class, sort key], and `id` makes the keyed columns sort the table. */
+function headRow(table, cols, id) {
   const tr = el('tr');
-  for (const [label, cls] of cols) tr.append(el('th', cls, label));
+  for (const [label, cls, key] of cols) {
+    const th = el('th', cls);
+    if (id && key) {
+      const s = tableSort[id];
+      const on = s.key === key;
+      const b = el('button', on ? 'sort on' : 'sort', label);
+      b.type = 'button';
+      b.dataset.sort = key;
+      b.title = on ? `Sorted ${s.desc ? 'descending' : 'ascending'}: click to reverse` : `Sort by ${label}`;
+      b.addEventListener('click', () => setTableSort(id, key));
+      if (on) th.setAttribute('aria-sort', s.desc ? 'descending' : 'ascending');
+      th.append(b);
+    } else {
+      th.textContent = label;
+    }
+    tr.append(th);
+  }
   const thead = el('thead');
   thead.append(tr);
   table.append(thead);
@@ -990,11 +1132,13 @@ function headRow(table, cols) {
 
 /** The File types table: `list` from /api/extensions, `total` the folder's size. */
 function fillExtTable(list, total) {
+  tableRefill.ext = () => fillExtTable(list, total);
   const table = $('#ext-table');
   table.textContent = '';
-  headRow(table, [['Type'], ['Size', 'num'], ['Share'], ['Files', 'num']]);
+  headRow(table, [['Type', null, 'ext'], ['Size', 'num', 'size'], ['Share'], ['Files', 'num', 'files']], 'ext');
+  table.rows[0].cells[2].title = 'Sorted with Size';
   const tbody = el('tbody');
-  for (const x of list) {
+  for (const x of sortRows('ext', list)) {
     const tr = el('tr');
     const share = el('td');
     share.append(pctCell(x.size, total));
@@ -1006,11 +1150,12 @@ function fillExtTable(list, total) {
 
 /** The Largest files table: `list` from /api/top, with paths relative to the folder `rel`. */
 function fillTopTable(list, rel) {
+  tableRefill.top = () => fillTopTable(list, rel);
   const table = $('#top-table');
   table.textContent = '';
-  headRow(table, [['File'], ['Size', 'num'], ['On disk', 'num c-alloc'], ['Modified']]);
+  headRow(table, [['File', null, 'name'], ['Size', 'num', 'size'], ['On disk', 'num c-alloc', 'alloc'], ['Modified', null, 'mtime']], 'top');
   const tbody = el('tbody');
-  for (const f of list) {
+  for (const f of sortRows('top', list)) {
     const tr = el('tr', 'click');
     const cut = f.path.lastIndexOf('/');
     const name = el('td', 'path');

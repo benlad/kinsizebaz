@@ -5,7 +5,7 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 - Parallel scanner (rayon). Symlinks are not followed and hard links are counted once.
 - Pseudo filesystems (proc, sysfs, cgroup, ...) are found in `/proc/self/mountinfo` and skipped.
 - Expandable folder tree with size, % of parent, change since an earlier scan, size on disk, file
-  and folder counts, newest modification.
+  and folder counts, newest modification. Click a column header to sort by it (largest first by default).
 - Browse for the folder to scan in a lazily loaded folder tree.
 - Live view while scanning: every tab shows what there is, with a banner saying where it comes
   from. Folder totals, treemap, rings, file types, largest files, strata and scatter grow as the
@@ -164,7 +164,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 | GET | `/api/schedule` | Rescan schedule, next rescan time, where settings are saved |
 | PUT | `/api/schedule` `{"rescan": "03:00", "path": "/srv"}` | Change the schedule (`rescan` as for `--rescan`; `rescan: null` turns it off, `path: null` means last scanned folder) |
 | POST | `/api/rescan` | Rescan now, keeping current results until it finishes |
-| GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0&since=` | Subtree, children sorted by size. With `since` (a summary's unix time, or `last` for the one before the current results), folders get `change` (bytes) or `new` |
+| GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0&since=&sort=size&order=desc` | Subtree. Children are sorted by `sort` (`size`, `name`, `alloc`, `files`, `dirs`, `mtime`, or `change` with `since`) before `limit` applies; `order` defaults to `asc` for names and `desc` otherwise. With `since` (a summary's unix time, or `last` for the one before the current results), folders get `change` (bytes) or `new` |
 | GET | `/api/history/scans` | Stored summaries of the current results' folder, the folders-per-scan setting, where they are saved |
 | PUT | `/api/history/settings` `{"folders": 10000}` | Folders kept per summary (100–100000; 0 turns history off) |
 | GET | `/api/history/records` | The stored summaries of the current results' folder: time, size, files, folders kept, bytes on disk |
