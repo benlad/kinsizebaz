@@ -244,13 +244,21 @@ let wantFocus = null; // remembered folder not yet in the live data
 // results meanwhile, if there are any. The server keeps live data for the top LIVE_DEPTH folder
 // levels; Strata needs it for the folder's subfolders too, so it is live one level less deep.
 const LIVE_DEPTH = 3;
-// Live tabs drawn by renderLiveDetail. History is drawn from the saved scans of the folder being
-// scanned, which do not change during the scan, so it is drawn once per folder.
-const LIVE_DETAIL = { strata: true, ext: true, top: true, history: true };
+// Live tabs drawn by renderLiveDetail. History and Changes are drawn from the saved scans of the
+// folder being scanned, which do not change during the scan, so they are drawn once per folder.
+const LIVE_DETAIL = { strata: true, scatter: true, ext: true, top: true, history: true, changes: true };
+const SAVED_TABS = { history: true, changes: true };
 const relDepth = (rel) => (rel ? rel.split('/').length : 0);
-const isLiveTab = (tab = activeTab) =>
-  tab === 'treemap' || tab === 'rings' || tab === 'ext' || tab === 'top' || tab === 'history'
-  || (tab === 'strata' && relDepth(liveFocus) < LIVE_DEPTH);
+/** During a scan, previous results of the same folder: complete, where live data is only rough. */
+const prevSame = () => livePrev() && prevSameRoot();
+/** During a scan, the tab is drawn from it (or, for History and Changes, from saved scans) rather
+ *  than from previous results. Scatter's live ages are estimates, and Strata at the deepest live
+ *  level has no subfolders, so there previous results of the same folder are shown instead. */
+const isLiveTab = (tab = activeTab) => {
+  if (tab === 'strata') return relDepth(liveFocus) < LIVE_DEPTH || !prevSame();
+  if (tab === 'scatter') return !prevSame();
+  return tab in TAB_NAMES || tab === 'treemap' || tab === 'rings';
+};
 let liveDetailKey = null; // what renderLiveDetail last drew: tab and folder
 let liveDetailAt = 0; // when (ms)
 let liveDetailBusy = false;
@@ -265,15 +273,24 @@ const showingPrevious = (s) => s.scheduled && s.has_results;
 const prevSameRoot = () => !!lastStatus && lastStatus.results_root === rootName;
 /** During a live scan, previous results that tabs not drawn live can show. */
 const livePrev = () => !!liveData && !!lastStatus && lastStatus.has_results;
+/** No results and no scan running, but saved history of the last scanned folder: History and
+ *  Changes show it (at `savedFocus`). */
+const savedOnly = () => !liveData && loadedId == null && !!histInfo && !!histInfo.root && histInfo.scans.length > 0
+  && !!lastStatus && lastStatus.state !== 'running' && !lastStatus.has_results;
+let savedFocus = '';
+let savedShown = null; // what savedOnly last drew: tab, folder and scans
 
 const viewNote = $('#view-note');
 const TAB_NAMES = { strata: 'Strata', scatter: 'Scatter', changes: 'Changes', history: 'History', ext: 'File types', top: 'Largest files' };
 const LIVE_NOTES = {
-  treemap: 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
-  rings: 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
-  strata: 'file ages of what has been scanned so far, growing as the scan runs.',
-  ext: 'file types found so far, growing as the scan runs.',
-  top: 'the largest files found so far. Bigger ones may still turn up until the scan finishes.',
+  treemap: () => 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
+  rings: () => 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
+  strata: () => (relDepth(liveFocus) < LIVE_DEPTH
+    ? 'file ages of what has been scanned so far, growing as the scan runs.'
+    : 'file ages of what has been scanned so far. Subfolders show separately when the scan finishes.'),
+  scatter: () => 'subfolders found so far. When they were last used is estimated from the Strata age bands, and files directly in this folder show when the scan finishes.',
+  ext: () => 'file types found so far, growing as the scan runs.',
+  top: () => 'the largest files found so far. Bigger ones may still turn up until the scan finishes.',
 };
 
 /** The banner over the tabs: whether they show the scan in progress or the previous results. */
@@ -281,25 +298,37 @@ function renderViewNote() {
   const s = lastStatus;
   let kind = null;
   const text = [];
-  const savedNote = () => {
+  const scans = () => {
     const n = histInfo ? histInfo.scans.length : 0;
-    text.push(el('b', null, 'Saved history'),
-      `: ${n ? `the ${fmtNum(n)} saved ${n === 1 ? 'scan' : 'scans'}` : 'no saved scans yet'} of ${histInfo ? histInfo.root : s.root}. The scan in progress is added when it finishes.`);
+    return `${n ? `the ${fmtNum(n)} saved ${n === 1 ? 'scan' : 'scans'}` : 'no saved scans yet'} of ${histInfo ? histInfo.root : (s && s.root)}`;
+  };
+  const savedNote = (after) => {
+    const what = activeTab === 'changes' ? 'Changes compares the newest of ' : '';
+    text.push(el('b', null, 'Saved history'), `: ${what}${scans()}${what ? ' with an earlier one' : ''}. ${after}`);
     return 'saved';
   };
-  if (s && s.state === 'running' && activeTab === 'history' && (liveData || showingPrevious(s))) {
-    kind = savedNote();
+  if (savedOnly()) {
+    if (SAVED_TABS[activeTab]) kind = savedNote('There are no scan results now: scan the folder to see the other tabs.');
+    else {
+      kind = 'saved';
+      text.push(el('b', null, 'No scan results'), `. The History and Changes tabs show ${scans()}.`);
+    }
+  } else if (s && s.state === 'running' && SAVED_TABS[activeTab] && liveData) {
+    kind = savedNote('The scan in progress is added when it finishes.');
+  } else if (s && s.state === 'running' && activeTab === 'history' && showingPrevious(s)) {
+    kind = savedNote('The scan in progress is added when it finishes.');
   } else if (s && s.state === 'running' && showingPrevious(s) && !liveData) {
     kind = 'prev';
     text.push(el('b', null, 'Previous results'),
       ` from ${fmtWhen(s.results_at)}. A rescan is running; they are replaced when it finishes.`);
   } else if (liveData && isLiveTab()) {
     kind = 'live';
-    text.push(el('b', null, 'Live'), `: ${LIVE_NOTES[activeTab]}`);
+    text.push(el('b', null, 'Live'), `: ${LIVE_NOTES[activeTab]()}`);
   } else if (livePrev()) {
     kind = 'prev';
     const of = prevSameRoot() ? '' : ` of ${s.results_root}`;
-    const why = activeTab === 'strata' ? ` (it is live down to ${LIVE_DEPTH - 1} folder levels below ${rootName})` : '';
+    // Only Strata (deepest live level) and Scatter come here, and only for the same folder.
+    const why = ', as it has more detail than the scan in progress can give yet';
     text.push(el('b', null, 'Previous scan'),
       `: ${TAB_NAMES[activeTab]} shows the scan${of} from ${fmtWhen(s.results_at)} until this scan finishes${why}.`);
   }
@@ -368,6 +397,11 @@ async function poll() {
     return;
   }
   if (s.has_results && loadedId !== s.id) await showResults(s.id, s.root);
+  else if (!s.has_results && !liveData) {
+    // No results: the saved history of the last scanned folder may still be there to show.
+    if (!histInfo || savedShown === null) await loadHistoryInfo();
+    renderSavedOnly();
+  }
   // Keep polling slowly so scheduled rescans show up.
   pollTimer = setTimeout(poll, 5000);
 }
@@ -417,6 +451,8 @@ function clearResults(message) {
   lastLiveFocus = '';
   prevShown = null;
   liveDetailKey = null;
+  savedFocus = '';
+  savedShown = null;
   renderViewNote();
 }
 
@@ -588,11 +624,6 @@ function renderLive() {
     return;
   }
   if (LIVE_DETAIL[activeTab]) renderLiveDetail(focus);
-  if (livePrev()) return; // a live tab: the others keep what they drew
-  prevShown = null;
-  // Tabs with neither live data nor previous results.
-  if (!isLiveTab('strata')) showStrata(null, '', 'Available when the scan finishes.');
-  showHistoryMessage('Available when the scan finishes.', { history: false });
 }
 
 /** Draw the live Strata, File types or Largest files tab for the live folder `focus`:
@@ -601,7 +632,7 @@ async function renderLiveDetail(focus) {
   const tab = activeTab;
   const rel = liveFocus;
   const key = `${tab}|${rel}`;
-  if (liveDetailBusy || (key === liveDetailKey && (tab === 'history' || Date.now() - liveDetailAt < 2000))) return;
+  if (liveDetailBusy || (key === liveDetailKey && (SAVED_TABS[tab] || Date.now() - liveDetailAt < 2000))) return;
   const fresh = key !== liveDetailKey;
   liveDetailBusy = true;
   liveDetailKey = key;
@@ -618,14 +649,15 @@ async function renderLiveDetail(focus) {
         renderStrataLegend();
         drawStrata();
       }
-    } else if (tab === 'history') {
-      const series = await api(`/api/history?${q}&parts=6`);
+    } else if (tab === 'scatter') {
+      const data = await api(`/api/live/scatter?${q}&limit=150`);
       if (!stillShowing(tab, rel)) return;
-      hsData = { series, rel, info: focus };
-      hsHover = null;
-      drawHistory();
-      renderHistSummary();
-      renderHistLegend();
+      scData = { data, rel };
+      if (fresh) scHover = null;
+      drawScatter();
+      renderScatterSummary();
+    } else if (SAVED_TABS[tab]) {
+      await drawSavedTab(tab, rel, { name: focus.name, size: focus.size }, () => stillShowing(tab, rel));
     } else if (tab === 'ext') {
       const list = await api(`/api/live/extensions?${q}&limit=200`);
       // The folder's total was read a moment earlier than the list: never show more than 100%.
@@ -640,6 +672,44 @@ async function renderLiveDetail(focus) {
   } finally {
     liveDetailBusy = false;
   }
+}
+
+/** Draw History or Changes at `rel` from the saved scans of the history's folder (during a scan,
+ *  or with no results); `isCurrent` says whether the page still wants it. */
+async function drawSavedTab(tab, rel, info, isCurrent) {
+  if (tab === 'history') {
+    const series = await api(`/api/history?path=${encodeURIComponent(rel)}&parts=6`);
+    if (!isCurrent()) return;
+    hsData = { series, rel, info };
+    hsHover = null;
+    drawHistory();
+    renderHistSummary();
+    renderHistLegend();
+  } else {
+    await renderChanges(rel, info, isCurrent, 'latest');
+  }
+}
+
+/** With no results, draw History or Changes from the saved scans (once per tab and folder). */
+function renderSavedOnly() {
+  renderViewNote();
+  if (!savedOnly()) return;
+  if (!rootName) rootName = histInfo.root;
+  const tab = activeTab;
+  const rel = savedFocus;
+  const key = `${tab}|${rel}|${histInfo.scans.length}`;
+  if (key === savedShown) return;
+  savedShown = key;
+  renderCrumbs({ size: null }, rel);
+  if (!SAVED_TABS[tab]) return;
+  const name = rel ? rel.split('/').pop() : histInfo.root;
+  drawSavedTab(tab, rel, { name }, () => savedOnly() && activeTab === tab && savedFocus === rel)
+    .then(() => {
+      // The size of the folder, from what was drawn.
+      const size = tab === 'history' ? hsData && hsData.series.points.at(-1)?.size : null;
+      if (savedOnly() && savedFocus === rel) renderCrumbs({ size: size ?? null }, rel);
+    })
+    .catch(() => { savedShown = null; });
 }
 
 /** The live view still shows `tab` at the folder `rel`. */
@@ -826,6 +896,11 @@ upRow.addEventListener('click', goUp);
 upRow.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goUp(); } });
 
 async function select(rel) {
+  if (savedOnly()) {
+    savedFocus = rel;
+    renderSavedOnly();
+    return;
+  }
   if (liveData) {
     if (isLiveTab()) {
       // From a live tab: go to the folder, or the nearest one above it with live data.
@@ -877,7 +952,7 @@ function renderCrumbs(info, at = selected, pick = select) {
       crumbsEl.append(a);
     }
   });
-  crumbsEl.append(el('span', 'total', `${fmtSize(info.size)} · ${fmtNum(info.files)} files`));
+  if (info.size != null) crumbsEl.append(el('span', 'total', info.files == null ? fmtSize(info.size) : `${fmtSize(info.size)} · ${fmtNum(info.files)} files`));
 }
 
 for (const btn of document.querySelectorAll('.tabs button')) {
@@ -896,6 +971,9 @@ function refreshDetail() {
     prevShown = null;
     liveDetailKey = null;
     renderLive();
+  } else if (savedOnly()) {
+    savedShown = null;
+    renderSavedOnly();
   } else {
     renderViewNote();
     if (loadedId != null) renderDetail();
@@ -982,7 +1060,7 @@ async function renderDetail() {
       const info = await api(nodeUrl(rel, '&depth=0'));
       if (token !== detailToken) return;
       renderCrumbs(info, rel);
-      await renderChanges(rel, info, token);
+      await renderChanges(rel, info, () => token === detailToken);
     } else if (activeTab === 'history') {
       const [info, series] = await Promise.all([
         api(nodeUrl(rel, '&depth=0')),
@@ -1692,7 +1770,17 @@ const fmtDelta = (d) => `${d > 0 ? '+' : d < 0 ? '−' : '±'}${fmtSize(Math.abs
 const deltaClass = (d) => (d > 0 ? 'grow' : d < 0 ? 'shrink' : 'muted');
 
 /** Stored summaries from before the current results, newest first. */
-const earlierScans = () => (histInfo && histInfo.current ? histInfo.scans.filter((t) => t < histInfo.current).reverse() : []);
+/** The scan Changes compares from: the current results, or (during a scan or with no results) the
+ *  newest saved scan. */
+const histCurrent = () => {
+  if (!histInfo) return null;
+  if (liveData || loadedId == null) return histInfo.scans.length ? histInfo.scans[histInfo.scans.length - 1] : null;
+  return histInfo.current;
+};
+const earlierScans = () => {
+  const cur = histCurrent();
+  return cur ? histInfo.scans.filter((t) => t < cur).reverse() : [];
+};
 /** The chosen summary's time, or '' for the latest earlier one. */
 function sinceValue() {
   const v = String(loadView().since || '');
@@ -1738,7 +1826,7 @@ sinceSel.addEventListener('change', async () => {
   saveView({ since: sinceSel.value });
   renderSinceSelect();
   // During a live scan the tree is live, with no Change column: just redraw the Changes tab.
-  if (liveData) { refreshDetail(); return; }
+  if (liveData || savedOnly()) { refreshDetail(); return; }
   // The tree's Change column is filled in as folders load: reload it where we are.
   const keep = selected;
   await loadTree();
@@ -1759,20 +1847,26 @@ function changeCell(node) {
 }
 
 // ---------- changes ----------
-async function renderChanges(rel, info, token) {
+/** The Changes tab for the folder `rel`: the current results compared with a saved scan, or with
+ *  `of` ("latest"), the newest saved scan compared with an earlier one. */
+async function renderChanges(rel, info, isCurrent, of = null) {
   const body = $('#changes-body');
   const say = (text) => body.replaceChildren(el('div', 'empty', text));
   if (!histInfo) await loadHistoryInfo();
-  if (token !== detailToken) return;
+  if (!isCurrent()) return;
   if (!histInfo) return say('History is not available.');
   if (!histInfo.folders && !earlierScans().length) {
     return say('Scan history is off. Turn it on under Scan history in Settings to see what changed between scans.');
   }
   const since = sinceValue();
-  const data = await api(`/api/changes?path=${encodeURIComponent(rel)}${since ? `&since=${since}` : ''}`);
-  if (token !== detailToken) return;
+  const data = await api(`/api/changes?path=${encodeURIComponent(rel)}${since ? `&since=${since}` : ''}${of ? `&of=${of}` : ''}`);
+  if (!isCurrent()) return;
+  const root = of ? histInfo.root : rootName;
+  if (of && data.of == null) return say(`No saved scans of ${root} yet.`);
   if (data.since == null) {
-    return say(`History starts with this scan. What changed will show here after the next scan of ${rootName}.`);
+    return say(of
+      ? `Only one saved scan of ${root} so far: what changed shows here after the next one.`
+      : `History starts with this scan. What changed will show here after the next scan of ${root}.`);
   }
   const c = data.changes;
   if (!c) {
@@ -1782,7 +1876,9 @@ async function renderChanges(rel, info, token) {
   const head = el('div', 'changes-head');
   head.append(
     el('span', `big ${deltaClass(c.delta)}`, fmtDelta(c.delta)),
-    el('span', 'muted', `since ${fmtDate(data.since)} · ${fmtSize(c.then)} then, ${fmtSize(c.now)} now`),
+    el('span', 'muted', of
+      ? `from ${fmtDate(data.since)} to ${fmtDate(data.of)} · ${fmtSize(c.then)} then, ${fmtSize(c.now)} at the later scan`
+      : `since ${fmtDate(data.since)} · ${fmtSize(c.then)} then, ${fmtSize(c.now)} now`),
   );
   const grew = c.rows.filter((r) => r.delta > 0).length;
   const shrank = c.rows.filter((r) => r.delta < 0).length;
@@ -1819,9 +1915,11 @@ async function renderChanges(rel, info, token) {
       tbody.append(tr);
     };
     for (const r of c.rows) {
-      const here = r.path || info.name || rootName;
+      const here = r.path || info.name || root;
       const label = el('span', r.rest ? 'rest' : null, r.rest ? `${here} — other contents` : here);
-      const note = r.rest ? 'Files directly in this folder, and subfolders that changed too little to list' : r.kind === 'new' && data.cut ? `Not in the earlier scan: new, or grown from under ${fmtSize(data.cut)}` : '';
+      const note = r.rest ? 'Files directly in this folder, and subfolders that changed too little to list'
+        : r.kind === 'new' && data.cut ? `Not in the earlier scan: new, or grown from under ${fmtSize(data.cut)}`
+          : r.kind === 'gone' && data.now_cut ? `Not in the later scan: removed, or shrunk to under ${fmtSize(data.now_cut)}` : '';
       const tag = r.kind === 'new' || r.kind === 'gone' ? r.kind : null;
       rowFor(label, r.delta, r.now, tag, r.kind === 'gone' ? null : join(rel, r.path), note);
     }
@@ -2226,7 +2324,7 @@ function renderRecords() {
     const kept = el('td', 'num muted', fmtNum(r.folders));
     kept.title = `Folders kept: ${r.cut ? `every folder of ${fmtSize(r.cut)} or more` : 'every folder'}`;
     const act = el('td', 'num');
-    if (histInfo.current && r.at < histInfo.current) {
+    if (histCurrent() && r.at < histCurrent()) {
       const b = el('button', 'link', 'Compare');
       b.type = 'button';
       b.title = 'Show what changed since this scan';

@@ -209,9 +209,14 @@ impl AppState {
     /// The folder whose saved history the History tab, its list of saved scans and the history
     /// settings are about: while a scan runs, the folder being scanned (its history is on disk, so
     /// it can be shown before the scan has results); otherwise the folder of the results.
+    /// With no results at all (after a restart, say), the last scanned folder, whose history is
+    /// still on disk.
     fn history_root(&self) -> Option<String> {
         let s = self.slot.read().unwrap();
-        if s.state == ScanState::Running { s.root.clone() } else { s.tree_root.clone() }
+        if s.state == ScanState::Running {
+            return s.root.clone();
+        }
+        s.tree_root.clone().or_else(|| self.settings.lock().unwrap().last_scanned.as_ref().map(|p| p.display().to_string()))
     }
 
     /// The summary to compare the current results with: the one taken at `since`, or else the
@@ -298,6 +303,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/scan/cancel", post(cancel_scan))
         .route("/api/live", get(live))
         .route("/api/live/strata", get(live_strata))
+        .route("/api/live/scatter", get(live_scatter))
         .route("/api/live/top", get(live_top))
         .route("/api/live/extensions", get(live_extensions))
         .route("/api/schedule", get(get_schedule).put(put_schedule))
@@ -739,12 +745,20 @@ async fn put_history_settings(State(st): State<Shared>, Json(req): Json<HistoryS
 struct ChangesQuery {
     #[serde(default)]
     path: String,
-    /// Unix time of the summary to compare with; left out: the latest before the current results.
+    /// Unix time of the summary to compare with; left out: the latest before the current results
+    /// (or before `of`).
     since: Option<i64>,
     limit: Option<usize>,
+    /// Compare a saved scan instead of the current results: its unix time, or "latest". Its folder
+    /// is the one the history is of (`AppState::history_root`). For use when there are no results
+    /// for that folder, such as during a scan.
+    of: Option<String>,
 }
 
 async fn changes(State(st): State<Shared>, Query(q): Query<ChangesQuery>) -> Result<Json<serde_json::Value>, ApiError> {
+    if let Some(of) = q.of.clone() {
+        return saved_changes(st, q, &of).await;
+    }
     current_tree(&st)?;
     let limit = q.limit.unwrap_or(200).clamp(1, 2000);
     let opts = st.options_key();
@@ -760,6 +774,40 @@ async fn changes(State(st): State<Shared>, Query(q): Query<ChangesQuery>) -> Res
             "cut": base.cut,
             "opts_changed": base.opts != opts,
             // None: this folder was too small to be recorded in that scan.
+            "changes": out,
+        })))
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+/// Changes between two saved scans of the history's folder: the one at `of` ("latest" or a unix
+/// time) and `q.since` (or the latest one before it).
+async fn saved_changes(st: Shared, q: ChangesQuery, of: &str) -> Result<Json<serde_json::Value>, ApiError> {
+    let root = st.history_root().ok_or_else(|| not_found("No saved scans"))?;
+    let limit = q.limit.unwrap_or(200).clamp(1, 2000);
+    let of = of.to_string();
+    tokio::task::spawn_blocking(move || {
+        let ats = st.history.list(&root);
+        let at = if of == "latest" { ats.last().copied() } else { of.parse().ok().filter(|t| ats.contains(t)) };
+        let Some(at) = at else {
+            return Ok(Json(json!({ "of": null, "since": null })));
+        };
+        let since = q.since.filter(|t| *t < at && ats.contains(t)).or_else(|| ats.iter().rev().find(|t| **t < at).copied());
+        let (Some(since), Some(now)) = (since, st.history.load(&root, at)) else {
+            return Ok(Json(json!({ "of": at, "since": null })));
+        };
+        let then = st.history.load(&root, since).ok_or_else(|| not_found("Saved scan not found"))?;
+        let base = Baseline::new(&then);
+        let rel = q.path.trim_matches('/');
+        let out = history::changes_between(&now, rel, &base, limit);
+        Ok(Json(json!({
+            "of": at,
+            "since": since,
+            "cut": base.cut,
+            // Folders under this were not recorded in the later scan either.
+            "now_cut": now.cut,
+            "opts_changed": base.opts != now.opts,
             "changes": out,
         })))
     })
@@ -961,7 +1009,9 @@ fn live_strata_out(n: &LiveDir, name: String, limit: usize, sub: usize, now: i64
         in_dirs.add(&h.layers);
     }
     let loose_layers = layers_minus(&layers, &in_dirs);
-    let loose = StrataPart { name: "Files in this folder".into(), size: loose_layers.bytes.iter().sum(), layers: loose_layers };
+    // Below scanner::LIVE_DEPTH, subfolders have no live nodes: all of the folder is one part.
+    let loose_name = if kids.is_empty() && n.dirs.load(Relaxed) > 0 { "Everything in this folder" } else { "Files in this folder" };
+    let loose = StrataPart { name: loose_name.into(), size: loose_layers.bytes.iter().sum(), layers: loose_layers };
     StrataOut {
         name,
         size: n.size.load(Relaxed),
@@ -974,6 +1024,33 @@ fn live_strata_out(n: &LiveDir, name: String, limit: usize, sub: usize, now: i64
         more,
         more_count: kids.len() - shown,
     }
+}
+
+/// The live folder's subfolders as Scatter bubbles, from what the running scan has found so far.
+/// Ages are estimated from the age bands (`Layers::last_use`), and the folder's own files are not
+/// shown one by one.
+async fn live_scatter(State(st): State<Shared>, Query(q): Query<ScatterQuery>) -> Result<Json<ScatterOut>, ApiError> {
+    let (n, _, _) = live_dir(&st, &q.path)?;
+    let limit = q.limit.unwrap_or(150).clamp(1, 1000);
+    let size = n.size.load(Relaxed);
+    let min_size = (size as f64 * q.min_frac.unwrap_or(0.0005).clamp(0.0, 1.0)) as u64;
+    let kids = sorted_kids(&n);
+    let shown: Vec<&(u64, Arc<LiveDir>)> = kids.iter().filter(|k| k.0 > 0).take(limit).take_while(|k| k.0 >= min_size).collect();
+    let items = shown
+        .iter()
+        .filter_map(|(size, c)| {
+            let used = c.layers().last_use()?;
+            Some(ScatterItem { name: c.name.to_string(), dir: true, size: *size, files: c.files.load(Relaxed), used })
+        })
+        .collect();
+    let rest = &kids[shown.len().min(kids.len())..];
+    Ok(Json(ScatterOut {
+        size,
+        old: n.layers().last_use().map_or(0, |u| u.old),
+        items,
+        more: rest.iter().filter(|k| k.0 > 0).count(),
+        more_size: rest.iter().map(|k| k.0).sum(),
+    }))
 }
 
 /// Folder sizes split by file age, from what the running scan has found so far.

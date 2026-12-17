@@ -7,7 +7,11 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 - Expandable folder tree with size, % of parent, change since an earlier scan, size on disk, file
   and folder counts, newest modification.
 - Browse for the folder to scan in a lazily loaded folder tree.
-- Live view while scanning: folder totals and treemap grow as the scan runs.
+- Live view while scanning: every tab shows what there is, with a banner saying where it comes
+  from. Folder totals, treemap, rings, file types, largest files, strata and scatter grow as the
+  scan runs (scatter's ages are estimates); History and Changes show the saved scans; where the
+  previous results of the same folder have more detail (scatter, the deepest strata level), they
+  are shown until the scan finishes.
 - Strata view: folders as hills (width = size), file age as layers, from recently used at the
   surface to untouched for years deep down. Hover to drill a core sample, click to dig in, and use
   "Hide files not used in…" and "Hide files used in the last…" to see how much space old (or
@@ -90,9 +94,10 @@ folders, at about 40 bytes per folder per scan.
 - **Saved scans** on the History tab lists the summaries kept for the folder: when, its size,
   files, folders kept and space on disk. Tick scans to delete them, hover one to mark it on the
   chart, or **Compare** to see what changed since it on the Changes tab.
-- While a scan runs, the History tab, **Saved scans** and the history settings show the saved
-  history of the folder being scanned, even before it has results; the scan is added when it
-  finishes.
+- While a scan runs, the History and Changes tabs, **Saved scans** and the history settings show
+  the saved history of the folder being scanned, even before it has results; Changes compares
+  its newest saved scan with an earlier one. The scan is added when it finishes. With no results
+  at all (after a restart without a startup scan), they show the last scanned folder's history.
 - Changes are shown for the deepest folders that explain them: if `/home/ben/Downloads` grew,
   that is listed, not also `/home` and `/home/ben`. The rows add up to the folder's total change.
 - Folders too small to be in an earlier summary show as "new" when they are now big enough

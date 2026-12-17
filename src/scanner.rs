@@ -626,6 +626,33 @@ impl Layers {
         }
     }
 
+    /// When the bytes were last used, estimated from the bands: the age by which half the bytes
+    /// were last used (assuming ages spread evenly within a band), and the bytes a year or older.
+    /// Coarse next to `last_use`, but needs no file list. None for no bytes.
+    pub fn last_use(&self) -> Option<LastUse> {
+        const DAY: i64 = 86_400;
+        let total: u64 = self.bytes.iter().sum();
+        if total == 0 {
+            return None;
+        }
+        let year = AGE_BANDS_DAYS.iter().position(|&d| d == 365).map_or(0, |i| i + 1);
+        let old = self.bytes[year..].iter().sum();
+        // Band i spans [lower, upper) days; the last band is taken to end at 10 years.
+        let lower = |i: usize| if i == 0 { 0 } else { AGE_BANDS_DAYS[i - 1] };
+        let upper = |i: usize| AGE_BANDS_DAYS.get(i).copied().unwrap_or(3650);
+        let half = total as f64 / 2.0;
+        let mut acc = 0.0;
+        for (i, &b) in self.bytes.iter().enumerate() {
+            if b > 0 && acc + b as f64 >= half {
+                let frac = (half - acc) / b as f64;
+                let days = lower(i) as f64 + frac * (upper(i) - lower(i)) as f64;
+                return Some(LastUse { age: (days * DAY as f64) as i64, old });
+            }
+            acc += b as f64;
+        }
+        None
+    }
+
     fn add_file(&mut self, f: &Node, now: i64) {
         let days = (now - f.used).max(0) / 86400;
         let band = AGE_BANDS_DAYS.iter().take_while(|&&d| days >= d).count();
@@ -911,6 +938,11 @@ mod tests {
         assert_eq!(l.bytes, [1 + 2 + 9, 3, 0, 0, 5, 0, 0, 7]);
         assert_eq!(l.files.iter().sum::<u64>(), 6);
         assert_eq!(own_age_layers(&dir, now).bytes, [12, 3, 0, 0, 0, 0, 0, 0]);
+        // 12 of the 27 bytes are in the first band, 3 in the next (30–91 days): the 13.5th byte
+        // is half way through that band, at 60.5 days. 5 + 7 bytes are a year or older.
+        let u = l.last_use().unwrap();
+        assert_eq!(u.old, 12);
+        assert_eq!(u.age, 60 * 86_400 + 43_200);
     }
 
     #[test]

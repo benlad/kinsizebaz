@@ -73,6 +73,38 @@ impl Snapshot {
     fn children(&self, i: usize) -> impl Iterator<Item = &(i64, String, u64, u64)> {
         self.folders.iter().filter(move |f| f.0 == i as i64)
     }
+
+    /// The recorded folders as a tree of folders (no files), to compare with another snapshot.
+    pub fn to_node(&self) -> Node {
+        let mut kids: Vec<Vec<usize>> = vec![Vec::new(); self.folders.len()];
+        for (i, f) in self.folders.iter().enumerate() {
+            if let Some(p) = usize::try_from(f.0).ok().filter(|&p| p < i) {
+                kids[p].push(i);
+            }
+        }
+        fn build(s: &Snapshot, kids: &[Vec<usize>], i: usize) -> Node {
+            let (_, name, size, files) = &s.folders[i];
+            // Folders are stored largest first, so children come out sorted as in a scan.
+            let children: Vec<Node> = kids[i].iter().map(|&k| build(s, kids, k)).collect();
+            Node {
+                name: name.as_str().into(),
+                is_dir: true,
+                size: *size,
+                allocated: 0,
+                files: *files,
+                dirs: children.len() as u64,
+                mtime: 0,
+                used: 0,
+                error: false,
+                complete: true,
+                children,
+            }
+        }
+        if self.folders.is_empty() {
+            return Node { name: "".into(), is_dir: true, size: self.size, allocated: 0, files: self.files, dirs: 0, mtime: 0, used: 0, error: false, complete: true, children: vec![] };
+        }
+        build(self, &kids, 0)
+    }
 }
 
 /// A snapshot indexed by path, for comparing with a full scan.
@@ -160,8 +192,20 @@ pub struct Changes {
 /// it: a folder's change is split over its subfolders that changed by at least `min_change`, and
 /// what they don't explain stays with the folder. The rows add up to the total change.
 pub fn changes(node: &Node, rel: &str, base: &Baseline, limit: usize) -> Option<Changes> {
+    changes_over(node, rel, base, limit, base.cut.max(MIN_CHANGE))
+}
+
+/// `changes` between two snapshots: `now` (the later one) against `base`. Folders too small to be
+/// recorded in either are left out, so only changes of at least both cut-offs are listed; a folder
+/// missing from `now` may have shrunk under its cut-off rather than gone.
+pub fn changes_between(now: &Snapshot, rel: &str, base: &Baseline, limit: usize) -> Option<Changes> {
+    let tree = now.to_node();
+    let node = tree.find(rel)?;
+    changes_over(node, rel, base, limit, base.cut.max(now.cut).max(MIN_CHANGE))
+}
+
+fn changes_over(node: &Node, rel: &str, base: &Baseline, limit: usize, min_change: u64) -> Option<Changes> {
     let then = base.size(rel)?;
-    let min_change = base.cut.max(MIN_CHANGE);
     let mut rows = Vec::new();
     walk(node, rel, rel, then, base, min_change, &mut rows);
     rows.sort_by_key(|r| Reverse(r.delta.unsigned_abs()));
@@ -549,6 +593,19 @@ mod tests {
         let c = changes(&more, "", &base, 100).unwrap();
         let rest = c.rows.iter().find(|r| r.path == "media").unwrap();
         assert!(rest.rest && rest.delta == (5 * MB) as i64);
+    }
+
+    #[test]
+    fn changes_between_snapshots_match_changes_against_the_scan() {
+        let old = Snapshot::from_tree(&sample(false, 80 * MB, true), "/srv", "", 1, 1000);
+        let new_tree = sample(true, 120 * MB, false);
+        let new = Snapshot::from_tree(&new_tree, "/srv", "", 2, 1000);
+        let base = Baseline::new(&old);
+        let from_scan = changes(&new_tree, "", &base, 50).unwrap();
+        let from_saved = changes_between(&new, "", &base, 50).unwrap();
+        assert_eq!((from_saved.then, from_saved.now, from_saved.delta), (from_scan.then, from_scan.now, from_scan.delta));
+        assert_eq!(from_saved.rows, from_scan.rows);
+        assert_eq!(new.to_node().find("").unwrap().size, new_tree.size);
     }
 
     #[test]
