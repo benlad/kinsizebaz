@@ -6,6 +6,9 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 - Pseudo filesystems (proc, sysfs, cgroup, ...) are found in `/proc/self/mountinfo` and skipped.
 - Expandable folder tree with size, % of parent, change since an earlier scan, size on disk, file
   and folder counts, newest modification. Click a column header to sort by it (largest first by default).
+  Where a drive starts (the top folder, and any other drive mounted inside it, such as `/pool`), the
+  % column shows how much of that drive the folder takes, with a drive icon; hover for the drive's
+  size and free space.
 - Browse for the folder to scan in a lazily loaded folder tree.
 - Live view while scanning: every tab shows what there is, with a banner saying where it comes
   from. Folder totals, treemap, rings, file types, largest files, strata and scatter grow as the
@@ -171,6 +174,7 @@ or set `--roots` when exposing it.
 | GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0&since=&sort=size&order=desc` | Subtree. Children are sorted by `sort` (`size`, `name`, `alloc`, `files`, `dirs`, `mtime`, or `change` with `since`) before `limit` applies; `order` defaults to `asc` for names and `desc` otherwise. With `since` (a summary's unix time, or `last` for the one before the current results), folders get `change` (bytes) or `new` |
 | GET | `/api/history/scans` | Stored summaries of the current results' folder, the folders-per-scan setting, where they are saved |
 | PUT | `/api/history/settings` `{"folders": 10000}` | Folders kept per summary (100–100000; 0 turns history off) |
+| GET | `/api/disk?live=false` | `drives`: the drive the results' folder is on, then each other drive mounted inside it, with `rel` (where it starts), `mount`, `fs_type`, `total`, `free`, `used`, `on_drive` (the folder's bytes on it) and `inner`/`inner_bytes` (drives inside it, not counted). `live=true`: of the running scan so far |
 | GET | `/api/history/records` | The stored summaries of the current results' folder: time, size, files, folders kept, bytes on disk |
 | DELETE | `/api/history/records` `{"ats": [1797465740]}` | Delete stored summaries of the current results' folder, by time |
 | GET | `/api/changes?path=&since=&limit=200` | What changed in a folder since a summary (default: the one before the current results), as the deepest folders that explain it |

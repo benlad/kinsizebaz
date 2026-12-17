@@ -412,6 +412,8 @@ async function showResults(id, root) {
   loadedId = id;
   rootName = root;
   liveData = null;
+  liveDrives = new Map();
+  liveDrivesAt = 0;
   prevShown = null;
   renderViewNote();
   await loadHistoryInfo();
@@ -443,6 +445,8 @@ function clearResults(message) {
   loadedId = null;
   selected = '';
   liveData = null;
+  liveDrives = new Map();
+  liveDrivesAt = 0;
   liveFocus = '';
   liveOpen.clear();
   liveOpen.add('');
@@ -508,6 +512,7 @@ async function refreshLive() {
     // the previous results with the history before them.
     if (first) await loadHistoryInfo();
     liveData = annotateLoose(r.tree);
+    await refreshLiveDrives();
     if (first && !liveFocus) wantFocus = rememberedFolder(rootName) || null;
     // Go to the remembered folder as soon as the scan has reached it.
     if (wantFocus && liveFind(wantFocus)) {
@@ -540,14 +545,14 @@ function liveRow(node, rel, depth, parentSize, out) {
   chev.append(chevronIcon());
   const label = el('span', 'label', node.name);
   label.title = node.name;
-  name.append(chev, folderIcon(), label);
+  name.append(chev, rel && liveDrives.has(rel) ? driveIcon() : folderIcon(), label);
   const state = el('div', 'muted c-mod');
   if (node.done) state.append(el('span', 'done', '✓ done'));
   else state.append(el('span', 'spin'), ' scanning');
   row.append(
     name,
     el('div', 'num', fmtSize(node.size)),
-    pctCell(node.size, parentSize),
+    liveDrives.has(rel) ? diskCell(liveDrives.get(rel), true) : pctCell(node.size, parentSize),
     el('div', 'c-change'),
     el('div', 'num muted c-alloc', fmtSize(node.alloc)),
     el('div', 'num muted c-files', fmtNum(node.files)),
@@ -763,6 +768,7 @@ function makeItem(node, rel, depth, parentSize) {
 
   const it = { node, rel, depth, row, kids, chev, loaded: false, open: false };
   items.set(rel, it);
+  if (node.dir && drives.has(rel)) markDrive(it, drives.get(rel));
   if (node.dir) row.dataset.rel = rel;
 
   if (node.dir) {
@@ -899,13 +905,79 @@ async function loadTree() {
     return;
   }
   root.name = rootName;
+  drives = new Map();
   treeEl.append(makeItem(root, '', 0, null));
   const it = items.get('');
+  loadDrives();
   renderChildren(it, root);
   it.loaded = true;
   await expand(it);
   emptyEl.hidden = true;
   select('');
+}
+
+// ---------- drives ----------
+// Where a drive starts (the top folder, and each other drive mounted inside it), the % column
+// shows the share of that drive, with a drive icon, instead of the share of the parent folder.
+
+/** Drives of the results, by folder (rel); and of the running scan. */
+let drives = new Map();
+let liveDrives = new Map();
+let liveDrivesAt = 0;
+
+const driveIcon = () => svgIcon('icon drive',
+  'M2.5 9.5h11M2.5 9.5l1.6-5.1A1.5 1.5 0 0 1 5.5 3.3h5a1.5 1.5 0 0 1 1.4 1.1l1.6 5.1v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM10.8 11.5h.4', true);
+
+/** The % cell for a drive from /api/disk; `live`: counted so far by a running scan. */
+function diskCell(d, live = false) {
+  const cell = pctCell(d.on_drive, d.total);
+  cell.classList.add('disk');
+  const kind = d.fs_type ? ` ${d.fs_type}` : '';
+  let tip = `${fmtSize(d.on_drive)} on disk${live ? ' so far' : ''}: ${pct(d.on_drive, d.total).toFixed(1)}% of the ${fmtSize(d.total)}${kind} drive at ${d.mount}`
+    + `\nThe drive: ${fmtSize(d.used)} used, ${fmtSize(d.free)} free`;
+  if (d.inner) {
+    tip += `\nNot counted: ${fmtSize(d.inner_bytes)} on ${d.inner === 1 ? 'another drive' : `${d.inner} other drives`} mounted inside`;
+  }
+  cell.title = tip;
+  return cell;
+}
+
+/** Show a tree row as the start of a drive. */
+function markDrive(it, d) {
+  it.row.querySelector('.c-pct').replaceWith(diskCell(d));
+  if (it.rel) {
+    const icon = it.row.querySelector('.icon.folder');
+    if (icon) icon.replaceWith(driveIcon());
+  }
+}
+
+/** Load the results' drives and mark the rows already in the tree (rows made later mark themselves). */
+async function loadDrives() {
+  const top = items.get('');
+  let d;
+  try {
+    d = await api('/api/disk');
+  } catch {
+    return; // the top row keeps 100%
+  }
+  if (items.get('') !== top) return; // the tree was reloaded meanwhile
+  drives = new Map(d.drives.filter((x) => x.total).map((x) => [x.rel, x]));
+  for (const [rel, x] of drives) {
+    const it = items.get(rel);
+    if (it) markDrive(it, x);
+  }
+}
+
+/** The running scan's drives, refreshed with the live tree (at most every 3 s). */
+async function refreshLiveDrives() {
+  if (Date.now() - liveDrivesAt < 3000) return;
+  liveDrivesAt = Date.now();
+  try {
+    const d = await api('/api/disk?live=true');
+    liveDrives = new Map(d.drives.filter((x) => x.total).map((x) => [x.rel, x]));
+  } catch {
+    liveDrives = new Map();
+  }
 }
 
 /** Expand ancestors so that `rel` is visible in the tree. */

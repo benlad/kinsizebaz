@@ -130,12 +130,16 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .icon { width: 16px; height: 16px; flex: none; }
 .icon.folder { color: #e0a63a; }
 .icon.file { color: var(--muted); }
+.icon.drive { color: var(--accent); }
 .warn { color: var(--warn); }
 .more .label { color: var(--muted); font-style: italic; }
 
 .pct { display: flex; align-items: center; gap: 6px; }
 .pct .track { flex: 1; height: 8px; background: var(--bar-bg); border-radius: 2px; overflow: hidden; }
 .pct .fill { height: 100%; background: var(--bar); }
+/* The top row: share of the drive, not of a parent */
+.pct.disk .fill { background: var(--accent); }
+.pct.disk span { color: var(--text); }
 .pct span { width: 40px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
 
 .empty { padding: 48px 24px; text-align: center; color: var(--muted); }

@@ -362,6 +362,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/history/scans", get(history_scans))
         .route("/api/title", axum::routing::put(put_title))
         .route("/api/history/settings", axum::routing::put(put_history_settings))
+        .route("/api/disk", get(disk))
         .route("/api/history/records", get(history_records).delete(delete_history_records))
         .route("/api/changes", get(changes))
         .with_state(state)
@@ -803,6 +804,137 @@ async fn node(State(st): State<Shared>, Query(q): Query<NodeQuery>) -> Result<Re
     };
     let sort = Sort { key: q.sort, desc };
     Ok(Json(node_out(n, depth, limit, min_size, base.as_deref().map(|b| (b, rel)), sort)).into_response())
+}
+
+// ---------- the drive ----------
+
+#[derive(Serialize)]
+struct DiskOut {
+    /// The drive the scanned folder is on first, then each other drive mounted inside it.
+    drives: Vec<DriveOut>,
+}
+
+#[derive(Serialize)]
+struct DriveOut {
+    /// The folder where the drive starts, relative to the scanned folder ("" for the folder itself,
+    /// which may be anywhere on its drive).
+    rel: String,
+    /// Where the drive is mounted, and its filesystem.
+    mount: String,
+    fs_type: String,
+    /// The drive's size, free space (for ordinary users) and used space, in bytes.
+    total: u64,
+    free: u64,
+    used: u64,
+    /// Bytes on disk of the folder at `rel` that are on this drive.
+    on_drive: u64,
+    /// Other drives mounted inside that folder, and their bytes on disk (not in `on_drive`).
+    inner: usize,
+    inner_bytes: u64,
+}
+
+#[derive(Deserialize)]
+struct DiskQuery {
+    /// Of the running scan, counting what it has found so far, instead of the results.
+    #[serde(default)]
+    live: bool,
+}
+
+/// The drives the current results' folder (or the running scan's) spans, and how much of each
+/// it takes.
+async fn disk(State(st): State<Shared>, Query(q): Query<DiskQuery>) -> Result<Json<DiskOut>, ApiError> {
+    let (tree, root, progress) = {
+        let s = st.slot.read().unwrap();
+        if q.live {
+            (None, s.root.clone(), Some(s.progress.clone()))
+        } else {
+            (s.tree.clone(), s.tree_root.clone(), None)
+        }
+    };
+    let root = root.filter(|_| tree.is_some() || progress.is_some()).ok_or_else(|| not_found("No scan results yet"))?;
+    tokio::task::spawn_blocking(move || {
+        // Bytes on disk of the folder at a path relative to the root. Live folders only go a few
+        // levels deep, so drives mounted deeper than that are not found until the scan ends.
+        let alloc_of = |rel: &str| -> Option<u64> {
+            match (&tree, &progress) {
+                (Some(t), _) => t.find(rel).map(|n| n.allocated),
+                (None, Some(p)) => p.live.find(rel).map(|n| n.allocated.load(Relaxed)),
+                _ => None,
+            }
+        };
+        let mut drives = drives_in(&scanner::mounts(), Path::new(&root), alloc_of, scanner::fs_space)
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot read the drive's size: {e}")))?;
+        for d in &mut drives {
+            d.mount = st.show(&d.mount);
+        }
+        Ok(Json(DiskOut { drives }))
+    })
+    .await
+    .unwrap()
+}
+
+/// The drive `root` is on, then each other drive mounted inside it that the scan went into.
+/// `space` gives the size, free and used space of the filesystem holding a path.
+fn drives_in(
+    mounts: &[scanner::Mount],
+    root: &Path,
+    alloc_of: impl Fn(&str) -> Option<u64>,
+    space: impl Fn(&Path) -> std::io::Result<(u64, u64, u64)>,
+) -> std::io::Result<Vec<DriveOut>> {
+    let mut mounts: Vec<&scanner::Mount> = mounts.iter().filter(|m| m.is_drive()).collect();
+    // Shallowest first; a later mount on the same path hides an earlier one.
+    mounts.sort_by_key(|m| m.path.components().count());
+    // The mount a path is on: the deepest (and last) one at or above it.
+    let mount_of = |p: &Path| mounts.iter().rev().find(|m| p.starts_with(&m.path)).copied();
+    let home = mount_of(root);
+    // (folder relative to root, mount) for the root and each drive that starts inside it.
+    let mut tops: Vec<(String, Option<&scanner::Mount>)> = vec![(String::new(), home)];
+    for m in &mounts {
+        let Ok(rel) = m.path.strip_prefix(root) else { continue };
+        let Some(rel) = rel.to_str().filter(|r| !r.is_empty()) else { continue };
+        if tops.iter().any(|(r, _)| r == rel) || mount_of(&m.path).map(|x| x.path != m.path).unwrap_or(true) {
+            continue; // already listed, or hidden by a later mount on the same path
+        }
+        // The drive of the folder it is mounted in.
+        let parent = m.path.parent().and_then(|p| mount_of(p));
+        if parent.is_some_and(|p| p.drive() == m.drive()) {
+            continue; // a dataset or bind mount of the same drive: not a drive of its own
+        }
+        // Not scanned (skipped, or outside --one-file-system): nothing to show.
+        if alloc_of(rel).unwrap_or(0) == 0 {
+            continue;
+        }
+        tops.push((rel.to_string(), Some(m)));
+    }
+    let mut out = Vec::new();
+    for (i, (rel, m)) in tops.iter().enumerate() {
+        let at = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
+        let (total, free, used) = space(&at)?;
+        // Drives directly inside this one: the nearest top above them is this one.
+        let inner: Vec<&String> = tops
+            .iter()
+            .enumerate()
+            .filter(|&(j, (r, _))| {
+                j != i
+                    && (rel.is_empty() || r.starts_with(&format!("{rel}/")))
+                    && !tops.iter().any(|(o, _)| o != rel && o != r && (rel.is_empty() || o.starts_with(&format!("{rel}/"))) && r.starts_with(&format!("{o}/")))
+            })
+            .map(|(_, (r, _))| r)
+            .collect();
+        let inner_bytes: u64 = inner.iter().filter_map(|r| alloc_of(r)).sum();
+        out.push(DriveOut {
+            rel: rel.clone(),
+            mount: m.map_or_else(|| at.display().to_string(), |m| m.path.display().to_string()),
+            fs_type: m.map_or_else(String::new, |m| m.fs_type.clone()),
+            total,
+            free,
+            used,
+            on_drive: alloc_of(rel).unwrap_or(0).saturating_sub(inner_bytes),
+            inner: inner.len(),
+            inner_bytes,
+        });
+    }
+    Ok(out)
 }
 
 // ---------- history ----------
@@ -1557,5 +1689,64 @@ mod tests {
         assert_eq!(take_from_host(None, "/media"), PathBuf::from("/media"));
         // Round trip.
         assert_eq!(show_on_host(h, &take_from_host(h, "/srv/a b")), "/srv/a b");
+    }
+
+    #[test]
+    fn drives() {
+        let m = |p: &str, t: &str, s: &str| scanner::Mount { path: p.into(), fs_type: t.into(), source: s.into() };
+        // A server like this one, seen from a container with the host's / at /host.
+        let mounts = vec![
+            m("/", "overlay", "overlay"),
+            m("/host", "ext4", "/dev/sda2"),
+            m("/host/boot/efi", "vfat", "/dev/sda1"),
+            m("/host/pool", "zfs", "pool"),
+            m("/host/pool/media", "zfs", "pool/media"), // same pool: not a drive of its own
+            m("/host/var/snap/x", "ext4", "/dev/sda2"), // bind mount of the same disk
+            m("/host/snap/core/1", "squashfs", "/dev/loop0"),
+            m("/host/run", "tmpfs", "tmpfs"),
+            m("/host/mnt/usb", "ext4", "/dev/sdb1"),
+            m("/host/mnt/empty", "ext4", "/dev/sdc1"), // not scanned
+            m("/host/pool/media/usb2", "exfat", "/dev/sdd1"), // a drive inside a drive
+        ];
+        let alloc = |rel: &str| -> Option<u64> {
+            Some(match rel {
+                "" => 6000,
+                "boot/efi" => 1,
+                "pool" => 5000,
+                "pool/media" => 4000,
+                "pool/media/usb2" => 300,
+                "var/snap/x" => 2,
+                "snap/core/1" => 50,
+                "mnt/usb" => 200,
+                "mnt/empty" => 0,
+                _ => return None,
+            })
+        };
+        let space = |p: &Path| -> std::io::Result<(u64, u64, u64)> {
+            let s = p.to_str().unwrap();
+            Ok(if s.starts_with("/host/pool/media/usb2") { (1000, 600, 400) }
+               else if s.starts_with("/host/pool") { (5200, 200, 5000) }
+               else if s.starts_with("/host/mnt/usb") { (500, 300, 200) }
+               else if s.starts_with("/host/boot/efi") { (511, 505, 6) }
+               else { (117, 49, 62) })
+        };
+        let d = drives_in(&mounts, Path::new("/host"), alloc, space).unwrap();
+        let got: Vec<(&str, &str, u64, usize, u64)> =
+            d.iter().map(|d| (d.rel.as_str(), d.mount.as_str(), d.on_drive, d.inner, d.total)).collect();
+        assert_eq!(
+            got,
+            vec![
+                // The root: everything but the other drives directly inside it.
+                ("", "/host", 6000 - 1 - 5000 - 200, 3, 117),
+                ("pool", "/host/pool", 5000 - 300, 1, 5200),
+                ("boot/efi", "/host/boot/efi", 1, 0, 511),
+                ("mnt/usb", "/host/mnt/usb", 200, 0, 500),
+                ("pool/media/usb2", "/host/pool/media/usb2", 300, 0, 1000),
+            ]
+        );
+        // A folder inside a drive: that drive, with what is mounted below it.
+        let d = drives_in(&mounts, Path::new("/host/pool/media"), |r: &str| match r { "" => Some(4000), "usb2" => Some(300), _ => None }, space).unwrap();
+        assert_eq!((d[0].mount.as_str(), d[0].on_drive, d[0].total), ("/host/pool/media", 3700, 5200));
+        assert_eq!((d[1].rel.as_str(), d[1].on_drive), ("usb2", 300));
     }
 }

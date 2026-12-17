@@ -284,15 +284,69 @@ pub fn pseudo_fs_mounts() -> Vec<PathBuf> {
 }
 
 fn parse_mountinfo(text: &str) -> Vec<PathBuf> {
+    mounts_in(text).into_iter().filter(|m| PSEUDO_FS.contains(&m.fs_type.as_str())).map(|m| m.path).collect()
+}
+
+/// A mounted filesystem, from /proc/self/mountinfo.
+#[derive(Clone, Debug)]
+pub struct Mount {
+    pub path: PathBuf,
+    pub fs_type: String,
+    /// The device or dataset it comes from (/dev/sda2, pool/media).
+    pub source: String,
+}
+
+impl Mount {
+    /// Which drive it is on: the device, or for ZFS the pool. Bind mounts of the same device and
+    /// datasets of the same pool are the same drive.
+    pub fn drive(&self) -> &str {
+        if self.fs_type == "zfs" {
+            self.source.split('/').next().unwrap_or(&self.source)
+        } else {
+            &self.source
+        }
+    }
+
+    /// Whether it holds data on a drive of its own: not a pseudo filesystem, memory, a
+    /// container's overlay or a read-only image (snaps).
+    pub fn is_drive(&self) -> bool {
+        !PSEUDO_FS.contains(&self.fs_type.as_str())
+            && !matches!(self.fs_type.as_str(), "tmpfs" | "ramfs" | "overlay" | "squashfs" | "iso9660" | "nsfs")
+    }
+}
+
+/// Every mounted filesystem, from /proc/self/mountinfo.
+pub fn mounts() -> Vec<Mount> {
+    fs::read_to_string("/proc/self/mountinfo").map(|s| mounts_in(&s)).unwrap_or_default()
+}
+
+fn mounts_in(text: &str) -> Vec<Mount> {
     text.lines()
         .filter_map(|line| {
             // "<id> <parent> <maj:min> <root> <mountpoint> <opts> [optional...] - <fstype> <source> <superopts>"
             let (left, right) = line.split_once(" - ")?;
             let mount_point = left.split(' ').nth(4)?;
-            let fs_type = right.split(' ').next()?;
-            PSEUDO_FS.contains(&fs_type).then(|| PathBuf::from(unescape_octal(mount_point)))
+            let mut r = right.split(' ');
+            let fs_type = r.next()?.to_string();
+            let source = unescape_octal(r.next().unwrap_or(""));
+            Some(Mount { path: PathBuf::from(unescape_octal(mount_point)), fs_type, source })
         })
         .collect()
+}
+
+/// The size of the filesystem holding `path`, and its free and used space, in bytes.
+/// Free is what ordinary users can still use (space reserved for root left out).
+pub fn fs_space(path: &Path) -> std::io::Result<(u64, u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: statvfs fills in the struct it is given; zeroed is a valid starting value for it.
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let unit = s.f_frsize as u64;
+    let total = s.f_blocks as u64 * unit;
+    Ok((total, s.f_bavail as u64 * unit, total - s.f_bfree as u64 * unit))
 }
 
 /// mountinfo escapes space, tab, newline and backslash as \NNN octal.
