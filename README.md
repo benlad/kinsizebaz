@@ -141,8 +141,7 @@ docker run -d --name kinsizebaz -p 127.0.0.1:8080:8080 \
 - Set `TZ` so a daily or weekly rescan time means your local time (the default is UTC).
 - Any option can be set by its environment variable, for example `KSB_RESCAN=03:00`.
 
-Tags: `latest` and `1.2.3` / `1.2` for releases (git tags `v*`), `edge` for the
-latest commit on `main`.
+Tags: `latest`, and `1.2.3` / `1.2` for each release (git tags `v*`).
 
 To build the image from source instead:
 

@@ -1,7 +1,7 @@
 # Test, then build the image for amd64 and arm64 and publish it to ghcr.io/<owner>/kinsizebaz.
-#   push a tag v1.2.3  -> :1.2.3, :1.2, :latest
-#   push to main       -> :edge
-#   pull request       -> built and tested, not published
+#   push a tag v1.2.3  -> :1.2.3, :1.2, :latest   (scripts/release.sh does the tagging)
+#   push to main       -> tested only
+#   pull request, run by hand -> tested and the image built, not published
 name: Docker image
 
 on:
@@ -33,6 +33,8 @@ jobs:
 
   image:
     needs: test
+    # Not for pushes to main: only release tags publish an image.
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       # This repository uses SHA-256 commit ids, which actions/checkout can't fetch.
@@ -45,7 +47,7 @@ jobs:
           git checkout -q FETCH_HEAD
       - uses: docker/setup-buildx-action@v3
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -59,13 +61,13 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=edge,branch=main
             type=ref,event=pr
+            type=ref,event=branch
       - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
