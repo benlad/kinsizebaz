@@ -2994,8 +2994,56 @@ function fillSchedule(c, path) {
   renderScheduleInfo(c);
 }
 
-/** Open the Settings dialog; `path` sets the folder to rescan. */
-async function openSettings({ path } = {}) {
+const settingsTabs = [...document.querySelectorAll('.settings-nav [role="tab"]')];
+
+/** Show one section of the Settings dialog: its panel's id. */
+function showSettingsSection(id) {
+  for (const t of settingsTabs) {
+    const on = t.getAttribute('aria-controls') === id;
+    t.setAttribute('aria-selected', on);
+    t.tabIndex = on ? 0 : -1;
+    $(`#${t.getAttribute('aria-controls')}`).hidden = !on;
+  }
+  $('.settings-body').scrollTop = 0;
+}
+
+/** Whether the Settings tabs show only icons: as last chosen, else on small windows. */
+function settingsNavCollapsed() {
+  const v = loadView().settingsNav;
+  return v ? v === 'collapsed' : matchMedia('(max-width: 720px)').matches;
+}
+
+function applySettingsNav(collapsed) {
+  $('#settings-side').classList.toggle('collapsed', collapsed);
+  const btn = $('#settings-collapse');
+  btn.setAttribute('aria-expanded', !collapsed);
+  btn.title = collapsed ? 'Show section names' : 'Show icons only';
+  btn.setAttribute('aria-label', btn.title);
+  // With icons only, the name shows on hover.
+  for (const t of settingsTabs) t.title = collapsed ? t.querySelector('.full').textContent : '';
+}
+
+$('#settings-collapse').addEventListener('click', () => {
+  const collapsed = !$('#settings-side').classList.contains('collapsed');
+  applySettingsNav(collapsed);
+  saveView({ settingsNav: collapsed ? 'collapsed' : 'expanded' });
+});
+applySettingsNav(settingsNavCollapsed());
+
+for (const t of settingsTabs) t.addEventListener('click', () => showSettingsSection(t.getAttribute('aria-controls')));
+$('.settings-nav').addEventListener('keydown', (e) => {
+  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+  const i = settingsTabs.indexOf(document.activeElement);
+  if (!step && e.key !== 'Home' && e.key !== 'End') return;
+  e.preventDefault();
+  const n = settingsTabs.length;
+  const next = settingsTabs[e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + step + n) % n];
+  next.focus();
+  showSettingsSection(next.getAttribute('aria-controls'));
+});
+
+/** Open the Settings dialog at one of its sections; `path` sets the folder to rescan. */
+async function openSettings({ path, section = 'settings-sched' } = {}) {
   schedErr.textContent = '';
   $('#hist-err').textContent = '';
   $('#title-err').textContent = '';
@@ -3034,11 +3082,11 @@ async function openSettings({ path } = {}) {
     $('#hist-err').textContent = 'Could not load the history settings.';
   }
   renderHistInfo();
+  showSettingsSection(section);
+  if (!settingsDlg.open) applySettingsNav(settingsNavCollapsed());
   if (!settingsDlg.open) settingsDlg.showModal();
-  $('#settings-sched').scrollIntoView({ block: 'start' });
-  // Focus the first control, not the scrolling body.
-  const first = document.querySelector('input[name="sched-kind"]:checked');
-  (first && !first.disabled ? first : $('#settings-close')).focus({ focusVisible: false });
+  // Focus the open section's tab, not the scrolling body.
+  $(`.settings-nav [aria-controls="${section}"]`).focus({ focusVisible: false });
 }
 
 /** The schedule section as sent to PUT /api/schedule. */
@@ -3122,7 +3170,13 @@ $('#settings-save').addEventListener('click', async () => {
       $('#title-err').textContent = e.message;
     }
   }
-  if (ok) settingsDlg.close();
+  if (ok) {
+    settingsDlg.close();
+  } else {
+    // Show the first section that could not be saved.
+    const failed = ['#sched-err', '#hist-err', '#title-err'].find((id) => $(id).textContent);
+    if (failed) showSettingsSection($(failed).closest('.settings-section').id);
+  }
 });
 $('#sched-now').addEventListener('click', async () => {
   schedErr.textContent = '';

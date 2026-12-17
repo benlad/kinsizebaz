@@ -19,7 +19,7 @@
 <body>
   <div id="offline" class="banner" role="alert" hidden></div>
   <header class="bar">
-    <div class="brand">KinSizeBaz<span id="brand-name" class="brand-name" hidden></span></div>
+    <div class="brand"><span class="brand-app">KinSizeBaz</span><span id="brand-name" class="brand-name" hidden></span></div>
     <form id="scan-form" class="scan-form">
       <input id="path" list="roots" placeholder="Folder to scan, e.g. /home" autocomplete="off" spellcheck="false" aria-label="Folder to scan">
       <datalist id="roots"></datalist>
@@ -28,7 +28,7 @@
       <button id="cancel-btn" type="button" hidden>Cancel</button>
     </form>
     <div id="status" class="status" aria-live="polite"></div>
-    <button id="settings-btn" type="button" title="Scheduled rescans and scan history">Settings</button>
+    <button id="settings-btn" type="button" class="icon-btn" title="Settings: scheduled rescans, scan history, window title" aria-label="Settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.7 1.5h2.6l.4 1.9 1.2.7 1.8-.6 1.3 2.2-1.4 1.3v1.4l1.4 1.3-1.3 2.2-1.8-.6-1.2.7-.4 1.9H6.7l-.4-1.9-1.2-.7-1.8.6L2 10.2l1.4-1.3V7.5L2 6.2l1.3-2.2 1.8.6 1.2-.7z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8.2" r="2.1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg><span class="btn-label">Settings</span></button>
     <button id="theme-btn" type="button" class="theme-btn"></button>
   </header>
 
@@ -163,8 +163,17 @@
 
   <dialog id="settings" class="dialog sched settings" aria-labelledby="settings-title">
     <div class="picker-head" id="settings-title">Settings</div>
+    <div class="settings-main">
+    <div id="settings-side" class="settings-side">
+      <div id="settings-nav" class="settings-nav" role="tablist" aria-orientation="vertical" aria-label="Settings sections">
+        <button id="stab-sched" type="button" role="tab" aria-label="Scheduled rescans" aria-controls="settings-sched"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8.5A5.5 5.5 0 1 1 11.4 4"/><path d="M11.8 1.6V4.2H9.2"/><path d="M8 5.5v3l2 1.3"/></svg><span class="tab-label"><span class="full">Scheduled rescans</span><span class="short" aria-hidden="true">Schedule</span></span></button>
+        <button id="stab-hist" type="button" role="tab" aria-label="Scan history" aria-controls="settings-hist"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13.5h12"/><path d="M2.5 10.5l3-3.5 3 2 4.5-5.5"/><path d="M2.5 2.5v11"/></svg><span class="tab-label"><span class="full">Scan history</span></span></button>
+        <button id="stab-window" type="button" role="tab" aria-label="Window title" aria-controls="settings-window"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 6h13"/><path d="M3.8 4.25h4"/></svg><span class="tab-label"><span class="full">Window title</span><span class="short" aria-hidden="true">Title</span></span></button>
+      </div>
+      <button id="settings-collapse" type="button" class="settings-collapse" aria-controls="settings-nav"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 4l-4 4 4 4"/><path d="M13 4l-4 4 4 4" opacity=".5"/></svg></button>
+    </div>
     <div class="sched-body settings-body">
-      <section id="settings-sched" class="settings-section" aria-labelledby="sched-title">
+      <section id="settings-sched" class="settings-section" role="tabpanel" aria-labelledby="sched-title">
         <h3 id="sched-title">Scheduled rescans</h3>
         <p id="sched-locked" class="note" hidden>This schedule is set with <code>KSB_RESCAN</code> or <code>--rescan</code> when the server starts, so it can't be changed here.</p>
         <fieldset id="sched-fields">
@@ -202,7 +211,7 @@
         <div id="sched-err" class="err" role="alert"></div>
       </section>
 
-      <section id="settings-hist" class="settings-section" aria-labelledby="hist-title">
+      <section id="settings-hist" class="settings-section" role="tabpanel" aria-labelledby="hist-title" hidden>
         <h3 id="hist-title">Scan history</h3>
         <label class="opt">Keep the largest
           <input id="hist-folders" type="number" min="0" max="100000" step="1000" aria-describedby="hist-help">
@@ -219,7 +228,7 @@
         <div id="hist-err" class="err" role="alert"></div>
       </section>
 
-      <section id="settings-title" class="settings-section" aria-labelledby="title-title">
+      <section id="settings-window" class="settings-section" role="tabpanel" aria-labelledby="title-title" hidden>
         <h3 id="title-title">Window title</h3>
         <p id="title-locked" class="note" hidden>This title is set with <code>KSB_TITLE</code> or <code>--title</code> when the server starts, so it can't be changed here.</p>
         <input id="title-input" maxlength="100" placeholder="KinSizeBaz" autocomplete="off" aria-labelledby="title-title" aria-describedby="title-help">
@@ -229,6 +238,7 @@
         </div>
         <div id="title-err" class="err" role="alert"></div>
       </section>
+    </div>
     </div>
     <div class="picker-foot">
       <span class="spacer"></span>

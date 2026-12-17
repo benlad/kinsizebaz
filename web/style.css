@@ -238,12 +238,57 @@ table.list caption.empty { caption-side: top; }
 .sched-info { font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
 .sched .err { color: var(--warn); min-height: 1em; }
 /* Settings dialog: one section per topic, scrolling if the window is short */
-.settings { max-height: 92vh; }
+/* Settings dialog: tabs down the side, one section at a time, the same height for every section */
+.settings { width: min(720px, 94vw); height: min(600px, 90vh); }
 .settings[open] { display: flex; flex-direction: column; }
-.settings-body { overflow: auto; gap: 0; padding-top: 4px; padding-bottom: 4px; }
-.settings-section { display: flex; flex-direction: column; gap: 10px; padding: 12px 0; }
-.settings-section + .settings-section { border-top: 1px solid var(--line); }
+.settings-main { flex: 1; min-height: 0; display: flex; }
+.settings-side {
+  flex: none; width: 184px; display: flex; flex-direction: column; border-right: 1px solid var(--line);
+  transition: width .12s ease;
+}
+.settings-nav { flex: 1; display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; overflow: hidden auto; }
+.settings-nav [role="tab"] {
+  display: flex; align-items: center; gap: 9px; border: 0; border-radius: 6px; background: none;
+  text-align: left; padding: 7px 10px; color: var(--muted); white-space: nowrap;
+}
+.settings-nav svg, .settings-collapse svg { width: 16px; height: 16px; flex: none; }
+.tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Short names when the expanded tab list is narrow; the full name stays the accessible one. */
+.settings-side { container: settings-side / inline-size; }
+.tab-label .short { display: none; }
+@container settings-side (max-width: 170px) {
+  .settings-side:not(.collapsed) .tab-label:has(.short) .full { display: none; }
+  .settings-side:not(.collapsed) .tab-label .short { display: inline; }
+}
+.settings-collapse {
+  align-self: flex-end; display: grid; place-items: center; margin: 8px; padding: 5px 7px;
+  border: 0; background: none; color: var(--muted);
+}
+.settings-collapse:hover { color: var(--text); }
+/* Icons only */
+.settings-side.collapsed { width: 50px; }
+.settings-side.collapsed .tab-label {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.settings-side.collapsed .settings-nav { padding: 10px 6px; }
+.settings-side.collapsed [role="tab"] { justify-content: center; padding: 8px 0; }
+.settings-side.collapsed .settings-collapse { align-self: center; }
+.settings-side.collapsed .settings-collapse svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .settings-side { transition: none; } }
+.settings-nav [role="tab"]:hover { background: var(--hover); color: var(--text); }
+.settings-nav [role="tab"][aria-selected="true"] { background: var(--hover); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+.settings-body { flex: 1; min-width: 0; overflow: auto; gap: 0; }
+.settings-section { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 12px; }
+.settings-section[hidden] { display: none; }
 .settings-section h3 { margin: 0; font-size: 14px; }
+@media (max-width: 600px) {
+  .settings { height: min(640px, 92vh); }
+  .settings-side { width: 132px; }
+  .settings-nav [role="tab"] { gap: 7px; padding: 7px 8px; }
+  .settings-body { padding: 10px 12px; }
+  .settings-body .field-row { flex-wrap: wrap; }
+  .settings-body input:not([type="radio"], [type="checkbox"]), .settings-body select { max-width: 100%; }
+}
 .sched-info-row { align-items: flex-start; }
 .sched input#hist-folders { width: 100px; }
 .sched-info-row .sched-info { flex: 1; }
@@ -358,12 +403,33 @@ button:disabled { opacity: .5; cursor: default; }
 }
 @container (max-width: 400px) {
   .tree-pane .row { --w-name: minmax(0, 1fr); --w-size: 76px; --w-pct: ; --w-change: ; }
-  .tree-pane .row > .c-pct, .tree-pane .row > .c-change { display: none; }
+  .tree-pane .row > .c-pct, .tree-pane.with-change .row > .c-change { display: none; }
 }
 
 /* Theme button */
 .theme-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; }
 .theme-btn svg { width: 16px; height: 16px; flex: none; }
+.icon-btn { display: inline-flex; align-items: center; gap: 6px; }
+.icon-btn svg { width: 16px; height: 16px; flex: none; }
+
+/* Small windows (phones): a two-row header with icon buttons, and tabs that scroll sideways */
+@media (max-width: 720px) {
+  .bar { gap: 6px 10px; padding: 6px 10px; }
+  .brand { order: 0; font-size: 14px; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* With a window title set, show just it. */
+  .brand:has(.brand-name:not([hidden])) .brand-app { display: none; }
+  .brand-name { margin-left: 0; color: var(--text); }
+  .status { order: 1; flex: 1 1 0; font-size: 12px; }
+  #settings-btn { order: 2; }
+  .theme-btn { order: 3; }
+  #settings-btn, .theme-btn { padding: 5px 7px; }
+  #settings-btn .btn-label, .theme-btn span { display: none; }
+  .scan-form { order: 4; flex: 1 1 100%; max-width: none; gap: 6px; }
+  .scan-form input { padding: 5px 8px; }
+  .scan-form button { padding: 5px 10px; }
+  .tabs { overflow-x: auto; scrollbar-width: none; padding: 0 6px; }
+  .tabs button { white-space: nowrap; padding: 8px 10px; }
+}
 
 /* Change column in the folder tree */
 .c-change { display: none; }
