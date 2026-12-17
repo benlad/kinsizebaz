@@ -3178,6 +3178,10 @@ function applyTitle(config) {
   document.title = t || 'KinSizeBaz';
   $('#brand-name').textContent = t;
   $('#brand-name').hidden = !t;
+  if (config.version) {
+    $('#brand-version').textContent = `v${config.version}`;
+    $('#brand-version').hidden = false;
+  }
 }
 
 /** Fill the schedule section from /api/schedule's answer, optionally with the folder set to `path`. */
