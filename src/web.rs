@@ -206,6 +206,14 @@ impl AppState {
         }
     }
 
+    /// The folder whose saved history the History tab, its list of saved scans and the history
+    /// settings are about: while a scan runs, the folder being scanned (its history is on disk, so
+    /// it can be shown before the scan has results); otherwise the folder of the results.
+    fn history_root(&self) -> Option<String> {
+        let s = self.slot.read().unwrap();
+        if s.state == ScanState::Running { s.root.clone() } else { s.tree_root.clone() }
+    }
+
     /// The summary to compare the current results with: the one taken at `since`, or else the
     /// newest one from before the current results. Indexed once and cached.
     fn baseline(&self, since: Option<i64>) -> Option<(Arc<Node>, Arc<Baseline>)> {
@@ -303,6 +311,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/history", get(history_series))
         .route("/api/history/scans", get(history_scans))
         .route("/api/history/settings", axum::routing::put(put_history_settings))
+        .route("/api/history/records", get(history_records).delete(delete_history_records))
         .route("/api/changes", get(changes))
         .with_state(state)
 }
@@ -645,9 +654,9 @@ async fn node(State(st): State<Shared>, Query(q): Query<NodeQuery>) -> Result<Re
 
 #[derive(Serialize)]
 struct HistoryScansOut {
-    /// The folder the current results are a scan of.
+    /// The folder the history is of (see `AppState::history_root`).
     root: Option<String>,
-    /// Unix time of the current results.
+    /// Unix time of the current results, if they are of `root`.
     current: Option<u64>,
     /// Unix times of the stored summaries of `root`, oldest first.
     scans: Vec<i64>,
@@ -662,9 +671,11 @@ struct HistoryScansOut {
 }
 
 fn history_scans_out(st: &AppState) -> HistoryScansOut {
-    let (root, current) = {
+    let root = st.history_root();
+    // The results' time, if they are of that folder (during a scan they can be of another).
+    let current = {
         let s = st.slot.read().unwrap();
-        (s.tree_root.clone(), s.tree_at.map(unix))
+        s.tree_at.map(unix).filter(|_| s.tree_root == root)
     };
     HistoryScansOut {
         scans: root.as_deref().map(|r| st.history.list(r)).unwrap_or_default(),
@@ -680,6 +691,31 @@ fn history_scans_out(st: &AppState) -> HistoryScansOut {
 
 async fn history_scans(State(st): State<Shared>) -> Json<HistoryScansOut> {
     Json(tokio::task::spawn_blocking(move || history_scans_out(&st)).await.unwrap())
+}
+
+/// The saved scans of the folder the current results are of, oldest first.
+async fn history_records(State(st): State<Shared>) -> Result<Json<Vec<history::Record>>, ApiError> {
+    let root = st.history_root().ok_or_else(|| not_found("No scan results yet"))?;
+    Ok(Json(tokio::task::spawn_blocking(move || st.history.records(&root)).await.unwrap()))
+}
+
+#[derive(Deserialize)]
+struct DeleteRecordsIn {
+    /// Unix times of the saved scans to delete.
+    ats: Vec<i64>,
+}
+
+/// Delete saved scans of the folder the current results are of.
+async fn delete_history_records(State(st): State<Shared>, Json(req): Json<DeleteRecordsIn>) -> Result<Json<HistoryScansOut>, ApiError> {
+    let root = st.history_root().ok_or_else(|| not_found("No scan results yet"))?;
+    tokio::task::spawn_blocking(move || {
+        st.history.remove(&root, &req.ats).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not delete: {e}")))?;
+        // The comparison cached for Changes may be one of them.
+        *st.baseline.lock().unwrap() = None;
+        Ok(Json(history_scans_out(&st)))
+    })
+    .await
+    .unwrap()
 }
 
 #[derive(Deserialize)]
@@ -740,7 +776,7 @@ struct HistoryQuery {
 }
 
 async fn history_series(State(st): State<Shared>, Query(q): Query<HistoryQuery>) -> Result<Json<history::Series>, ApiError> {
-    let root = st.slot.read().unwrap().tree_root.clone().ok_or_else(|| not_found("No scan results yet"))?;
+    let root = st.history_root().ok_or_else(|| not_found("No scan results yet"))?;
     let parts = q.parts.unwrap_or(6).clamp(0, 12);
     tokio::task::spawn_blocking(move || {
         let snaps = st.history.load_all(&root);

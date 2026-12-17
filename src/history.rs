@@ -281,6 +281,60 @@ pub fn retain(ats: &[i64], now: i64) -> HashSet<i64> {
         .collect()
 }
 
+/// What the list of saved scans shows about one snapshot, without its folders.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Record {
+    pub at: i64,
+    pub size: u64,
+    pub files: u64,
+    pub dirs: u64,
+    pub opts: String,
+    pub cut: u64,
+    /// Folders recorded.
+    pub folders: usize,
+    /// Size of its file; 0 when kept in memory.
+    pub bytes: u64,
+}
+
+impl Record {
+    fn of(s: &Snapshot, bytes: u64) -> Record {
+        Record { at: s.at, size: s.size, files: s.files, dirs: s.dirs, opts: s.opts.clone(), cut: s.cut, folders: s.folders.len(), bytes }
+    }
+}
+
+/// A snapshot file read for its `Record`: the folders are counted, not kept.
+#[derive(Deserialize)]
+struct RecordFile {
+    at: i64,
+    root: String,
+    opts: String,
+    size: u64,
+    files: u64,
+    dirs: u64,
+    cut: u64,
+    #[serde(deserialize_with = "count_seq")]
+    folders: usize,
+}
+
+/// Deserialize a sequence as the number of its elements, skipping their contents.
+fn count_seq<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    struct Count;
+    impl<'de> serde::de::Visitor<'de> for Count {
+        type Value = usize;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a sequence")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
+            let mut n = 0;
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                n += 1;
+            }
+            Ok(n)
+        }
+    }
+    d.deserialize_seq(Count)
+}
+
 /// Where snapshots are kept: on disk, or (without a settings folder) in memory for this run.
 pub struct History {
     dir: Option<PathBuf>,
@@ -358,6 +412,47 @@ impl History {
             return self.memory.lock().unwrap().iter().filter(|s| s.root == root).cloned().collect();
         }
         self.list(root).into_iter().filter_map(|at| self.load(root, at)).collect()
+    }
+
+    /// The saved scans of `root`, oldest first, without their folders.
+    pub fn records(&self, root: &str) -> Vec<Record> {
+        let Some(dir) = self.root_dir(root) else {
+            return self.memory.lock().unwrap().iter().filter(|s| s.root == root).map(|s| Record::of(s, 0)).collect();
+        };
+        self.list(root)
+            .into_iter()
+            .filter_map(|at| {
+                let text = std::fs::read(dir.join(format!("{at}.json"))).ok()?;
+                let f: RecordFile = serde_json::from_slice(&text).ok().filter(|f: &RecordFile| f.root == root && f.at == at)?;
+                Some(Record {
+                    at,
+                    size: f.size,
+                    files: f.files,
+                    dirs: f.dirs,
+                    opts: f.opts,
+                    cut: f.cut,
+                    folders: f.folders,
+                    bytes: text.len() as u64,
+                })
+            })
+            .collect()
+    }
+
+    /// Delete the saved scans of `root` taken at `ats`; returns how many there were.
+    pub fn remove(&self, root: &str, ats: &[i64]) -> std::io::Result<usize> {
+        let _guard = self.write.lock().unwrap();
+        let Some(dir) = self.root_dir(root) else {
+            let mut mem = self.memory.lock().unwrap();
+            let before = mem.len();
+            mem.retain(|s| s.root != root || !ats.contains(&s.at));
+            return Ok(before - mem.len());
+        };
+        let mut n = 0;
+        for at in self.list(root).into_iter().filter(|a| ats.contains(a)) {
+            std::fs::remove_file(dir.join(format!("{at}.json")))?;
+            n += 1;
+        }
+        Ok(n)
     }
 
     /// Bytes used on disk by the snapshots of `root`.
@@ -506,9 +601,17 @@ mod tests {
             h.add(b.clone()).unwrap();
             h.add(a.clone()).unwrap();
             assert_eq!(h.list("/srv/data"), [1_000_000, 1_000_100]);
-            assert_eq!(h.load("/srv/data", 1_000_100), Some(b));
+            assert_eq!(h.load("/srv/data", 1_000_100), Some(b.clone()));
             assert_eq!(h.load_all("/srv/data")[0], a);
             assert!(h.list("/srv").is_empty());
+            let recs = h.records("/srv/data");
+            assert_eq!(recs.iter().map(|r| r.at).collect::<Vec<_>>(), [1_000_000, 1_000_100]);
+            assert_eq!((recs[1].size, recs[1].files, recs[1].folders), (b.size, b.files, b.folders.len()));
+            assert_eq!(recs[1].bytes > 0, h.dir().is_some());
+            assert_eq!(h.remove("/srv/data", &[1_000_000, 42]).unwrap(), 1);
+            assert_eq!(h.list("/srv/data"), [1_000_100]);
+            assert_eq!(h.remove("/srv", &[1_000_100]).unwrap(), 0, "other folders' scans are not touched");
+            h.add(a.clone()).unwrap();
         }
         assert!(tmp.join(root_key("/srv/data")).is_dir());
         std::fs::remove_dir_all(&tmp).unwrap();

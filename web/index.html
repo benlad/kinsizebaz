@@ -107,8 +107,6 @@
         <div class="hist-bar">
           <label for="since">Compared with</label>
           <select id="since"></select>
-          <span class="spacer"></span>
-          <button type="button" class="hist-settings-btn">History settings…</button>
         </div>
         <div id="changes-body" class="changes-body"></div>
       </div>
@@ -123,7 +121,18 @@
           </select>
           <span id="hist-sum" class="muted"></span>
           <span class="spacer"></span>
-          <button type="button" class="hist-settings-btn">History settings…</button>
+          <button id="hist-records-btn" type="button" aria-expanded="false" aria-controls="hist-records">Saved scans</button>
+        </div>
+        <div id="hist-records" class="hist-records" hidden>
+          <div class="hist-records-bar">
+            <span id="hist-records-title" class="muted"></span>
+            <span class="spacer"></span>
+            <span id="hist-records-err" class="err" role="alert"></span>
+            <button id="hist-records-del" type="button" disabled>Delete selected</button>
+          </div>
+          <div class="hist-records-scroll">
+            <table id="hist-records-table" class="list hist-records-table" aria-label="Saved scans"></table>
+          </div>
         </div>
         <div class="hist-stage">
           <canvas id="hist" aria-label="Folder size over time"></canvas>

@@ -79,14 +79,20 @@ so a restart needs a new scan (combine `--scan` and `--rescan` for an always-cur
 After each complete scan, the server saves a summary of it: the sizes of its 10,000 largest
 folders (every folder's parent is always included). That is enough to show what changed, and
 how a folder grew, without keeping whole scans. Change the number under **Scan history** in
-**Settings** (also opened by **History settings…** on the Changes and History tabs), from 100 to 100,000; 0 turns history off. More folders show changes in
-smaller folders, at about 40 bytes per folder per scan.
+**Settings**, from 100 to 100,000; 0 turns history off. More folders show changes in smaller
+folders, at about 40 bytes per folder per scan.
 
 - Summaries are saved in a `history` folder next to the settings file
   (`~/.config/kinsizebaz/history`, or `/data/history` in Docker), one folder per scanned root.
   Without a settings folder they are kept in memory until the server restarts.
 - Every scan from the last 2 days is kept, then one a day for a month, one a week for a year,
   and one a month after that.
+- **Saved scans** on the History tab lists the summaries kept for the folder: when, its size,
+  files, folders kept and space on disk. Tick scans to delete them, hover one to mark it on the
+  chart, or **Compare** to see what changed since it on the Changes tab.
+- While a scan runs, the History tab, **Saved scans** and the history settings show the saved
+  history of the folder being scanned, even before it has results; the scan is added when it
+  finishes.
 - Changes are shown for the deepest folders that explain them: if `/home/ben/Downloads` grew,
   that is listed, not also `/home` and `/home/ben`. The rows add up to the folder's total change.
 - Folders too small to be in an earlier summary show as "new" when they are now big enough
@@ -146,6 +152,8 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 | GET | `/api/node?path=a/b&depth=1&limit=1000&min_frac=0&since=` | Subtree, children sorted by size. With `since` (a summary's unix time, or `last` for the one before the current results), folders get `change` (bytes) or `new` |
 | GET | `/api/history/scans` | Stored summaries of the current results' folder, the folders-per-scan setting, where they are saved |
 | PUT | `/api/history/settings` `{"folders": 10000}` | Folders kept per summary (100–100000; 0 turns history off) |
+| GET | `/api/history/records` | The stored summaries of the current results' folder: time, size, files, folders kept, bytes on disk |
+| DELETE | `/api/history/records` `{"ats": [1797465740]}` | Delete stored summaries of the current results' folder, by time |
 | GET | `/api/changes?path=&since=&limit=200` | What changed in a folder since a summary (default: the one before the current results), as the deepest folders that explain it |
 | GET | `/api/history?path=&parts=6` | A folder's size in every stored summary, with its largest subfolders' sizes |
 | GET | `/api/top?path=&limit=100` | Largest files |

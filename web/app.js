@@ -244,10 +244,13 @@ let wantFocus = null; // remembered folder not yet in the live data
 // results meanwhile, if there are any. The server keeps live data for the top LIVE_DEPTH folder
 // levels; Strata needs it for the folder's subfolders too, so it is live one level less deep.
 const LIVE_DEPTH = 3;
-const LIVE_DETAIL = { strata: true, ext: true, top: true }; // live tabs drawn by renderLiveDetail
+// Live tabs drawn by renderLiveDetail. History is drawn from the saved scans of the folder being
+// scanned, which do not change during the scan, so it is drawn once per folder.
+const LIVE_DETAIL = { strata: true, ext: true, top: true, history: true };
 const relDepth = (rel) => (rel ? rel.split('/').length : 0);
 const isLiveTab = (tab = activeTab) =>
-  tab === 'treemap' || tab === 'rings' || tab === 'ext' || tab === 'top' || (tab === 'strata' && relDepth(liveFocus) < LIVE_DEPTH);
+  tab === 'treemap' || tab === 'rings' || tab === 'ext' || tab === 'top' || tab === 'history'
+  || (tab === 'strata' && relDepth(liveFocus) < LIVE_DEPTH);
 let liveDetailKey = null; // what renderLiveDetail last drew: tab and folder
 let liveDetailAt = 0; // when (ms)
 let liveDetailBusy = false;
@@ -278,7 +281,15 @@ function renderViewNote() {
   const s = lastStatus;
   let kind = null;
   const text = [];
-  if (s && s.state === 'running' && showingPrevious(s) && !liveData) {
+  const savedNote = () => {
+    const n = histInfo ? histInfo.scans.length : 0;
+    text.push(el('b', null, 'Saved history'),
+      `: ${n ? `the ${fmtNum(n)} saved ${n === 1 ? 'scan' : 'scans'}` : 'no saved scans yet'} of ${histInfo ? histInfo.root : s.root}. The scan in progress is added when it finishes.`);
+    return 'saved';
+  };
+  if (s && s.state === 'running' && activeTab === 'history' && (liveData || showingPrevious(s))) {
+    kind = savedNote();
+  } else if (s && s.state === 'running' && showingPrevious(s) && !liveData) {
     kind = 'prev';
     text.push(el('b', null, 'Previous results'),
       ` from ${fmtWhen(s.results_at)}. A rescan is running; they are replaced when it finishes.`);
@@ -457,8 +468,9 @@ async function refreshLive() {
     const r = await api('/api/live?depth=3&limit=200');
     if (r.state !== 'running' && r.state !== 'idle') return; // final results are on their way
     const first = !liveData;
-    // The Changes tab compares the previous results with the history before them.
-    if (first && lastStatus && lastStatus.has_results) await loadHistoryInfo();
+    // History shows the saved scans of the folder being scanned, and the Changes tab compares
+    // the previous results with the history before them.
+    if (first) await loadHistoryInfo();
     liveData = annotateLoose(r.tree);
     if (first && !liveFocus) wantFocus = rememberedFolder(rootName) || null;
     // Go to the remembered folder as soon as the scan has reached it.
@@ -580,7 +592,7 @@ function renderLive() {
   prevShown = null;
   // Tabs with neither live data nor previous results.
   if (!isLiveTab('strata')) showStrata(null, '', 'Available when the scan finishes.');
-  showHistoryMessage('Available when the scan finishes.');
+  showHistoryMessage('Available when the scan finishes.', { history: false });
 }
 
 /** Draw the live Strata, File types or Largest files tab for the live folder `focus`:
@@ -589,7 +601,7 @@ async function renderLiveDetail(focus) {
   const tab = activeTab;
   const rel = liveFocus;
   const key = `${tab}|${rel}`;
-  if (liveDetailBusy || (key === liveDetailKey && Date.now() - liveDetailAt < 2000)) return;
+  if (liveDetailBusy || (key === liveDetailKey && (tab === 'history' || Date.now() - liveDetailAt < 2000))) return;
   const fresh = key !== liveDetailKey;
   liveDetailBusy = true;
   liveDetailKey = key;
@@ -606,6 +618,14 @@ async function renderLiveDetail(focus) {
         renderStrataLegend();
         drawStrata();
       }
+    } else if (tab === 'history') {
+      const series = await api(`/api/history?${q}&parts=6`);
+      if (!stillShowing(tab, rel)) return;
+      hsData = { series, rel, info: focus };
+      hsHover = null;
+      drawHistory();
+      renderHistSummary();
+      renderHistLegend();
     } else if (tab === 'ext') {
       const list = await api(`/api/live/extensions?${q}&limit=200`);
       // The folder's total was read a moment earlier than the list: never show more than 100%.
@@ -1689,6 +1709,8 @@ async function loadHistoryInfo() {
     histInfo = null;
   }
   renderSinceSelect();
+  renderRecordsBtn();
+  if (!recPanel.hidden) loadRecords();
 }
 
 function renderSinceSelect() {
@@ -1709,6 +1731,7 @@ function renderSinceSelect() {
   const on = earlier.length > 0 && !liveData;
   $('.tree-pane').classList.toggle('with-change', on);
   $('#change-head').title = on ? `Change since the scan of ${fmtDate(sinceAt())}` : '';
+  if (records && !recPanel.hidden) renderRecords(); // its "compared in Changes" tag
 }
 
 sinceSel.addEventListener('change', async () => {
@@ -1743,7 +1766,7 @@ async function renderChanges(rel, info, token) {
   if (token !== detailToken) return;
   if (!histInfo) return say('History is not available.');
   if (!histInfo.folders && !earlierScans().length) {
-    return say('Scan history is off. Turn it on in History settings to see what changed between scans.');
+    return say('Scan history is off. Turn it on under Scan history in Settings to see what changed between scans.');
   }
   const since = sinceValue();
   const data = await api(`/api/changes?path=${encodeURIComponent(rel)}${since ? `&since=${since}` : ''}`);
@@ -1876,7 +1899,7 @@ function drawHistory() {
   const { series } = hsData;
   const pts = histPoints();
   const shown = pts.filter((p) => p.bands);
-  if (!series.points.length) return say(histInfo && !histInfo.folders ? 'Scan history is off. Turn it on in History settings.' : 'No history yet: it starts with the next finished scan.');
+  if (!series.points.length) return say(histInfo && !histInfo.folders ? 'Scan history is off. Turn it on under Scan history in Settings.' : 'No history yet: it starts with the next finished scan.');
   if (!shown.length) return say(pts.length ? 'This folder was too small to be recorded in these scans.' : 'No scans in this period.');
   if (shown.length === 1) say('Only one scan so far in this period: growth shows after the next one.');
   else say('');
@@ -2066,13 +2089,14 @@ rangeSel.addEventListener('change', () => {
 new ResizeObserver(() => requestAnimationFrame(drawHistory)).observe(hsCanvas.parentElement);
 
 /** Empty the Scatter, Changes and History tabs, with a message. */
-function showHistoryMessage(text) {
+function showHistoryMessage(text, { history = true } = {}) {
   scData = null;
   drawScatter();
   renderScatterSummary();
   scMsg.textContent = text;
   scMsg.hidden = !text;
   $('#changes-body').replaceChildren(el('div', 'empty', text));
+  if (!history) return;
   hsData = null;
   drawHistory();
   hsMsg.textContent = text;
@@ -2080,6 +2104,172 @@ function showHistoryMessage(text) {
   renderHistSummary();
   renderHistLegend();
 }
+
+// ---------- saved scans (above the History chart) ----------
+const recPanel = $('#hist-records');
+const recBtn = $('#hist-records-btn');
+const recTable = $('#hist-records-table');
+const recDel = $('#hist-records-del');
+let records = null; // /api/history/records, oldest first
+const recPicked = new Set(); // times of the ticked scans
+let recToken = 0;
+
+function setRecordsOpen(open) {
+  recPanel.hidden = !open;
+  recBtn.setAttribute('aria-expanded', String(open));
+  saveView({ histRecords: open });
+  if (open) loadRecords();
+}
+recBtn.addEventListener('click', () => setRecordsOpen(recPanel.hidden));
+recPanel.hidden = !loadView().histRecords;
+recBtn.setAttribute('aria-expanded', String(!recPanel.hidden));
+
+function renderRecordsBtn() {
+  const n = histInfo ? histInfo.scans.length : 0;
+  recBtn.textContent = `Saved scans (${fmtNum(n)})`;
+  recBtn.disabled = !histInfo || !histInfo.root;
+}
+
+async function loadRecords() {
+  const token = ++recToken;
+  $('#hist-records-err').textContent = '';
+  try {
+    const list = await api('/api/history/records');
+    if (token !== recToken) return;
+    records = list;
+  } catch {
+    if (token !== recToken) return;
+    records = null;
+  }
+  const have = new Set((records || []).map((r) => r.at));
+  for (const at of [...recPicked]) if (!have.has(at)) recPicked.delete(at);
+  renderRecords();
+}
+
+/** Mark a saved scan on the History chart (null: none). */
+function markRecord(at) {
+  const i = at != null && hsPlot ? hsPlot.plot.findIndex((h) => h.p.at === at) : -1;
+  const next = i >= 0 ? { i, band: -1 } : null;
+  if ((hsHover && hsHover.i) !== (next && next.i)) {
+    hsHover = next;
+    drawHistory();
+  }
+}
+
+/** Show the Changes tab compared with the saved scan at `at`. */
+function compareWith(at) {
+  sinceSel.value = at === earlierScans()[0] ? '' : String(at);
+  sinceSel.dispatchEvent(new Event('change'));
+  document.querySelector('.tabs button[data-tab="changes"]').click();
+}
+
+function renderRecords() {
+  const title = $('#hist-records-title');
+  recTable.textContent = '';
+  const list = records ? [...records].reverse() : [];
+  if (!histInfo || !histInfo.root || !records) {
+    title.textContent = 'No saved scans to show.';
+  } else {
+    const bytes = list.reduce((t, r) => t + r.bytes, 0);
+    const where = histInfo.dir ? `${fmtSize(bytes)} on disk` : 'kept in memory until the server restarts';
+    title.textContent = `${fmtNum(list.length)} saved ${list.length === 1 ? 'scan' : 'scans'} of ${histInfo.root} · ${where}`;
+  }
+  recDel.disabled = recPicked.size === 0;
+  recDel.textContent = recPicked.size ? `Delete selected (${fmtNum(recPicked.size)})` : 'Delete selected';
+  if (!list.length) return;
+
+  const all = el('input');
+  all.type = 'checkbox';
+  all.setAttribute('aria-label', 'Select all');
+  all.checked = recPicked.size === list.length;
+  all.indeterminate = recPicked.size > 0 && !all.checked;
+  all.addEventListener('change', () => {
+    recPicked.clear();
+    if (all.checked) for (const r of list) recPicked.add(r.at);
+    renderRecords();
+  });
+  const head = el('tr');
+  const pickTh = el('th', 'pick');
+  pickTh.append(all);
+  head.append(pickTh);
+  for (const [label, cls] of [['Scanned'], ['Size', 'num'], ['Files', 'num'], ['Folders', 'num'], ['On disk', 'num'], ['']]) head.append(el('th', cls, label));
+  const thead = el('thead');
+  thead.append(head);
+  recTable.append(thead);
+
+  const tbody = el('tbody');
+  const compared = sinceAt();
+  list.forEach((r, k) => {
+    const older = list[k + 1];
+    const tr = el('tr', 'click');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = recPicked.has(r.at);
+    box.setAttribute('aria-label', `Select the scan of ${fmtWhen(r.at)}`);
+    box.addEventListener('change', () => {
+      if (box.checked) recPicked.add(r.at); else recPicked.delete(r.at);
+      renderRecords();
+    });
+    const pick = el('td', 'pick');
+    pick.append(box);
+    const when = el('td', 'when');
+    // The date, and under it how long ago and what this scan is used for.
+    const sub = el('div', 'sub muted', `${fmtSpan(serverNow() - r.at)} ago`);
+    if (r.at === histInfo.current) sub.append(el('span', 'tag', 'on screen'));
+    if (r.at === compared) sub.append(el('span', 'tag', 'compared in Changes'));
+    if (older && older.opts !== r.opts) {
+      const t = el('span', 'tag warn', 'scan options changed');
+      t.title = `${older.opts}\n→ ${r.opts}`;
+      sub.append(t);
+    }
+    when.append(el('div', null, fmtWhen(r.at)), sub);
+    const kept = el('td', 'num muted', fmtNum(r.folders));
+    kept.title = `Folders kept: ${r.cut ? `every folder of ${fmtSize(r.cut)} or more` : 'every folder'}`;
+    const act = el('td', 'num');
+    if (histInfo.current && r.at < histInfo.current) {
+      const b = el('button', 'link', 'Compare');
+      b.type = 'button';
+      b.title = 'Show what changed since this scan';
+      b.addEventListener('click', () => compareWith(r.at));
+      act.append(b);
+    }
+    tr.append(pick, when, el('td', 'num', fmtSize(r.size)), el('td', 'num muted', fmtNum(r.files)), kept,
+      el('td', 'num muted', histInfo.dir ? fmtSize(r.bytes) : '—'), act);
+    // Clicking a row ticks it; hovering marks the scan on the chart.
+    tr.addEventListener('click', (e) => {
+      if (e.target.closest('input, button')) return;
+      box.checked = !box.checked;
+      box.dispatchEvent(new Event('change'));
+    });
+    tr.addEventListener('mouseenter', () => markRecord(r.at));
+    tr.addEventListener('mouseleave', () => markRecord(null));
+    tbody.append(tr);
+  });
+  recTable.append(tbody);
+}
+
+recDel.addEventListener('click', async () => {
+  const ats = [...recPicked];
+  if (!ats.length || !histInfo) return;
+  const n = ats.length;
+  if (!confirm(`Delete ${fmtNum(n)} saved ${n === 1 ? 'scan' : 'scans'} of ${histInfo.root}? This can't be undone.`)) return;
+  $('#hist-records-err').textContent = '';
+  try {
+    histInfo = await api('/api/history/records', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ats }),
+    });
+    recPicked.clear();
+    renderSinceSelect();
+    renderRecordsBtn();
+    renderHistInfo();
+    await loadRecords();
+    refreshDetail();
+  } catch (e) {
+    $('#hist-records-err').textContent = e.message;
+  }
+});
 
 // ---------- history settings (a section of the Settings dialog) ----------
 function renderHistInfo() {
@@ -2092,7 +2282,6 @@ function renderHistInfo() {
   }
   info.append(el('div', null, histInfo.dir ? `Saved in ${histInfo.dir}` : 'Kept in memory until the server restarts (there is no settings folder)'));
 }
-for (const b of document.querySelectorAll('.hist-settings-btn')) b.addEventListener('click', () => openSettings({ section: 'history' }));
 
 // ---------- strata ----------
 // Folders as hills (width = size), file age as layers: recently used at the surface, data
@@ -2698,8 +2887,8 @@ function fillSchedule(c, path) {
   renderScheduleInfo(c);
 }
 
-/** Open the Settings dialog at a section ('schedule' or 'history'); `path` sets the folder to rescan. */
-async function openSettings({ section = 'schedule', path } = {}) {
+/** Open the Settings dialog; `path` sets the folder to rescan. */
+async function openSettings({ path } = {}) {
   schedErr.textContent = '';
   $('#hist-err').textContent = '';
   const [c] = await Promise.all([
@@ -2726,10 +2915,9 @@ async function openSettings({ section = 'schedule', path } = {}) {
   }
   renderHistInfo();
   if (!settingsDlg.open) settingsDlg.showModal();
-  const target = section === 'history' ? $('#settings-hist') : $('#settings-sched');
-  target.scrollIntoView({ block: 'start' });
-  // Focus the section's first control, not the scrolling body.
-  const first = section === 'history' ? $('#hist-folders') : document.querySelector('input[name="sched-kind"]:checked');
+  $('#settings-sched').scrollIntoView({ block: 'start' });
+  // Focus the first control, not the scrolling body.
+  const first = document.querySelector('input[name="sched-kind"]:checked');
   (first && !first.disabled ? first : $('#settings-close')).focus({ focusVisible: false });
 }
 
