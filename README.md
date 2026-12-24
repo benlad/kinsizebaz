@@ -2,8 +2,6 @@
 
 A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with a web UI.
 
-![KinSizeBaz in dark mode: the folder tree and the 3D City view](docs/screenshots/city-dark.png)
-
 - Parallel scanner (rayon). Symlinks are not followed and hard links are counted once.
 - Pseudo filesystems (proc, sysfs, cgroup, ...) are found in `/proc/self/mountinfo` and skipped.
 - Expandable folder tree with size, % of parent, change since an earlier scan, size on disk, file
@@ -42,7 +40,7 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 
 ![Ring chart: the folder in the centre, each ring one level deeper](docs/screenshots/rings.png)
 
-![City: folders as raised platforms, with what they hold standing on them](docs/screenshots/city.png)
+![City: folders as raised platforms, with what they hold standing on them](docs/screenshots/city-dark.png)
 
 ![Strata view: file age as layers](docs/screenshots/strata.png)
 
