@@ -257,7 +257,7 @@ const prevSame = () => livePrev() && prevSameRoot();
 const isLiveTab = (tab = activeTab) => {
   if (tab === 'strata') return relDepth(liveFocus) < LIVE_DEPTH || !prevSame();
   if (tab === 'scatter') return !prevSame();
-  return tab in TAB_NAMES || tab === 'treemap' || tab === 'rings';
+  return tab in TAB_NAMES || tab === 'treemap' || tab === 'rings' || tab === 'city';
 };
 let liveDetailKey = null; // what renderLiveDetail last drew: tab and folder
 let liveDetailAt = 0; // when (ms)
@@ -285,6 +285,7 @@ const TAB_NAMES = { strata: 'Strata', scatter: 'Scatter', changes: 'Changes', hi
 const LIVE_NOTES = {
   treemap: () => 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
   rings: () => 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
+  city: () => 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
   strata: () => (relDepth(liveFocus) < LIVE_DEPTH
     ? 'file ages of what has been scanned so far, growing as the scan runs.'
     : 'file ages of what has been scanned so far. Subfolders show separately when the scan finishes.'),
@@ -437,11 +438,13 @@ function clearResults(message) {
   $('#top-table').textContent = '';
   tmData = null;
   rgData = null;
+  ctData = null;
   showStrata(null, '', message);
   showHistoryMessage(message);
   $('.tree-pane').classList.remove('with-change');
   drawTreemap();
   drawRings();
+  drawCity();
   loadedId = null;
   selected = '';
   liveData = null;
@@ -622,8 +625,10 @@ function renderLive() {
   if (!usePrev) renderCrumbs(focus, liveFocus, (rel) => { liveFocus = rel; renderLive(); });
   tmData = { data: { ...focus, name: liveFocus ? focus.name : rootName }, rel: liveFocus, live: true };
   rgData = tmData;
+  ctData = tmData;
   if (activeTab === 'treemap') drawTreemap();
   if (activeTab === 'rings') drawRings();
+  if (activeTab === 'city') drawCity();
   $('.tree-pane').classList.remove('with-change');
   renderViewNote();
   if (usePrev) {
@@ -1115,7 +1120,7 @@ for (const btn of document.querySelectorAll('.tabs button')) {
     activeTab = btn.dataset.tab;
     saveView({ tab: activeTab });
     for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b === btn));
-    for (const t of ['treemap', 'rings', 'strata', 'scatter', 'changes', 'history', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
+    for (const t of ['treemap', 'rings', 'city', 'strata', 'scatter', 'changes', 'history', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
     refreshDetail();
   });
 }
@@ -1262,6 +1267,12 @@ async function renderDetail() {
       renderCrumbs(data, rel);
       rgData = { data, rel };
       drawRings();
+    } else if (activeTab === 'city') {
+      const data = await api(nodeUrl(rel, `&depth=${CITY_LEVELS}&limit=300&min_frac=0.0003`));
+      if (token !== detailToken) return;
+      renderCrumbs(data, rel);
+      ctData = { data, rel };
+      drawCity();
     } else if (activeTab === 'scatter') {
       const [info, data] = await Promise.all([
         api(nodeUrl(rel, '&depth=0')),
@@ -1771,6 +1782,162 @@ rgCanvas.addEventListener('contextmenu', (e) => {
 });
 
 new ResizeObserver(() => requestAnimationFrame(drawRings)).observe(rgCanvas.parentElement);
+
+// ---------- city ----------
+// The treemap in 3D: the folder is the ground, each subfolder a platform raised on it with its
+// own contents standing on top, and files and the deepest folders as blocks. Footprint is size,
+// as in the treemap; height is size, number of files, or nothing. Drawn by city.js (Three.js),
+// which is loaded the first time the tab opens.
+const ctHost = $('#city');
+const ctTip = $('#city-tip');
+const ctMsg = $('#city-msg');
+const ctHeight = $('#city-height');
+const CITY_LEVELS = 4; // the most /api/node returns
+const CITY = { slab: 1.6, pad: 0.9, gap: 0.35, minSide: 0.12, platform: 3.5, maxH: 28 };
+let ctData = null; // { data, rel, live }
+let city = null; // from city.js, once loaded
+let cityLoad = null;
+let ctFlying = false;
+if (['size', 'files', 'flat'].includes(loadView().cityHeight)) ctHeight.value = loadView().cityHeight;
+
+function cityMessage(text) {
+  ctMsg.textContent = text;
+  ctMsg.hidden = !text;
+}
+
+/** Load city.js and Three.js; resolves to the view, or null if it could not be made. */
+function loadCity() {
+  if (!cityLoad) {
+    cityMessage('Loading 3D view…');
+    cityLoad = import('/city.js')
+      .then((m) => {
+        city = m.createCity(ctHost, { onHover: cityHover, onPick: cityPick, onMenu: cityMenu });
+        $('#city-slow').hidden = !city.software;
+        cityMessage('');
+        return city;
+      })
+      .catch((e) => {
+        console.error(e);
+        cityLoad = null; // try again next time
+        cityMessage(/webgl/i.test(String(e && e.message)) ? 'This browser cannot show 3D (WebGL is off or not supported).' : `Could not load the 3D view: ${e.message}`);
+        return null;
+      });
+  }
+  return cityLoad;
+}
+
+/** [hue, saturation, lightness] like the treemap's: each top-level folder its own hue, deeper levels lighter or darker. */
+function cityColor(hue, depth, dark, kind) {
+  if (kind === 'other') return dark ? [218, 0.11, 0.26] : [215, 0.14, 0.84];
+  if (kind === 'platform') return [hue, 0.3, (dark ? 22 + depth * 5 : 86 - depth * 6) / 100];
+  if (kind === 'file') return [hue, dark ? 0.22 : 0.3, (dark ? 40 + depth * 5 : 66 - depth * 5) / 100];
+  return [hue, dark ? 0.42 : 0.58, (dark ? 38 + depth * 5 : 64 - depth * 5) / 100];
+}
+
+/** Boxes for city.js: the folder `data` on a 100 × 100 ground. */
+function cityLayout(data, rel) {
+  const dark = isDark();
+  const mode = ctHeight.value;
+  const boxes = [];
+  const maxFiles = Math.max(1, data.files || 1);
+  const blockHeight = (node, other, w, d) => {
+    if (mode === 'flat') return 0.6;
+    if (mode === 'files') {
+      if (other || !node.dir) return 0.6;
+      return 0.6 + (CITY.maxH * Math.log1p(node.files || 0)) / Math.log1p(maxFiles);
+    }
+    return Math.min(CITY.maxH * 1.6, Math.max(0.4, Math.sqrt(w * d) * 0.75)); // about a cube
+  };
+  boxes.push({ x: 0, z: 0, w: 100, d: 100, y: 0, h: CITY.slab, hsl: cityColor(210, 0, dark, 'platform'), node: data, rel, base: true });
+
+  const level = (node, nrel, x, z, w, d, y, depth, hue) => {
+    if (!node.size || w <= 0 || d <= 0) return;
+    const list = ringItems(node).map((it) => ({ ...it, value: it.node.size })).sort((a, b) => b.value - a.value);
+    squarify(list, x, z, w, d).forEach((r, i) => {
+      const c = r.item.node;
+      const other = !!r.item.other;
+      const g = Math.min(CITY.gap, r.w * 0.2, r.h * 0.2);
+      const b = { x: r.x + g / 2, z: r.y + g / 2, w: r.w - g, d: r.h - g, y, node: c, rel: other ? nrel : join(nrel, c.name), other, depth };
+      if (b.w < CITY.minSide || b.d < CITY.minSide) return;
+      const hh = depth === 1 ? (i * 137.508 + 210) % 360 : hue;
+      const nested = !other && c.dir && c.children && c.children.length > 0 && b.w >= CITY.platform && b.d >= CITY.platform;
+      if (depth <= 2 && !other) { b.label = c.name; b.prio = depth === 1 ? c.size : c.size / 4; }
+      if (nested) {
+        b.h = CITY.slab;
+        b.hsl = cityColor(hh, depth, dark, 'platform');
+        boxes.push(b);
+        level(c, b.rel, b.x + CITY.pad, b.z + CITY.pad, b.w - 2 * CITY.pad, b.d - 2 * CITY.pad, y + CITY.slab, depth + 1, hh);
+      } else {
+        b.h = blockHeight(c, other, b.w, b.d);
+        b.hsl = cityColor(hh, depth, dark, other ? 'other' : c.dir ? 'folder' : 'file');
+        boxes.push(b);
+      }
+    });
+  };
+  level(data, rel, CITY.pad * 1.5, CITY.pad * 1.5, 100 - 3 * CITY.pad, 100 - 3 * CITY.pad, CITY.slab, 1, 0);
+  return boxes;
+}
+
+async function drawCity() {
+  if (activeTab !== 'city') return; // Three.js is only loaded for the tab
+  ctTip.hidden = true;
+  if (!ctData) {
+    if (city) city.show([], null);
+    cityMessage('');
+    return;
+  }
+  const want = ctData;
+  const view = city || (await loadCity());
+  if (!view || want !== ctData || activeTab !== 'city') return;
+  const { data, rel } = ctData;
+  if (!data.dir || !data.size) {
+    view.show([], null);
+    cityMessage(!data.dir ? `${data.name}  ${fmtSize(data.size)}` : 'This folder is empty.');
+    return;
+  }
+  cityMessage('');
+  view.show(cityLayout(data, rel), `${rootName}|${rel}`);
+}
+
+function cityHover(b, e) {
+  if (!b || ctFlying) { ctTip.hidden = true; return; }
+  ctTip.textContent = '';
+  const total = ctData ? ctData.data.size : 0;
+  const n = b.node;
+  ctTip.append(el('div', null, b.other ? n.name : b.rel || rootName || n.name));
+  ctTip.append(el('div', null, b.base ? fmtSize(n.size) : `${fmtSize(n.size)} · ${pct(n.size, total).toFixed(1)}%`));
+  if (n.dir) ctTip.append(el('div', null, `${fmtNum(n.files)} files`));
+  if (!b.base && !b.other && (n.dir || ctData.live)) ctTip.append(el('div', 'muted', 'Click to go in'));
+  placeTip(ctTip, e);
+}
+
+/** Fly into a clicked folder, then show it: as the live focus during a scan, else as the selection. */
+async function cityPick(b) {
+  if (b.base || b.other || !ctData || ctFlying) return;
+  const target = b.node.dir || ctData.live ? b.rel : parentOf(b.rel);
+  if (target === ctData.rel) return;
+  ctTip.hidden = true;
+  ctFlying = true;
+  try { await city.flyTo(b); } finally { ctFlying = false; }
+  if (ctData.live) {
+    if (target !== liveFocus) { liveFocus = target; renderLive(); }
+  } else if (target !== selected) {
+    select(target);
+  }
+}
+
+function cityMenu(b, e) {
+  if (!rootName) return;
+  ctTip.hidden = true;
+  openMenu(e.clientX, e.clientY, absPath(b.other || b.base || b.node.dir ? b.rel : parentOf(b.rel)));
+}
+
+ctHeight.addEventListener('change', () => {
+  saveView({ cityHeight: ctHeight.value });
+  drawCity();
+});
+$('#city-home').addEventListener('click', () => city && city.home());
+$('#city-top').addEventListener('click', () => city && city.top());
 
 // ---------- scatter ----------
 // The folder's subfolders and files as bubbles: across, how long since half their bytes were last
@@ -2993,6 +3160,7 @@ function applyTheme() {
     // Canvases pick their colours when drawn.
     drawTreemap();
     drawRings();
+    drawCity();
     drawScatter();
     drawHistory();
     renderHistLegend();

@@ -512,3 +512,23 @@ table.changes .path .rest { font-style: italic; }
 .hist-legend .item.other { cursor: default; }
 .hist-legend .item.other:hover { background: none; }
 .hist-legend .sw { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+
+/* City tab (3D) */
+.city-stage { touch-action: none; }
+.city-canvas { display: block; position: absolute; inset: 0; outline: none; }
+.city-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.city-label {
+  position: absolute; left: 0; top: 0; padding: 1px 6px; border-radius: 4px; font-size: 11px; line-height: 16px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: rgba(255, 255, 255, .82); color: #111; box-shadow: 0 1px 2px rgba(0, 0, 0, .15);
+}
+[data-theme="dark"] .city-label { background: rgba(22, 26, 32, .82); color: #f2f4f7; }
+.city-label[hidden] { display: none; }
+.city-btn { padding: 3px 10px; font-size: 12px; }
+.city-slow { color: var(--warn); font-size: 12px; flex: 1 1 0; min-width: 0; }
+.city-slow[hidden] { display: none; }
+.city-slow:not([hidden]) + .city-help { display: none; }
+.city-help { flex: 1 1 0; min-width: 0; text-align: right; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#city-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 2; }
+#city-msg[hidden] { display: none; }
+@media (max-width: 720px) { .city-help { display: none; } }

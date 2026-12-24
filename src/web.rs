@@ -6,7 +6,7 @@ use crate::schedule::{self, Schedule, Settings};
 use crate::Args;
 use axum::{
     extract::{Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -337,10 +337,12 @@ fn not_found(msg: &str) -> ApiError {
 
 pub fn router(state: Shared) -> Router {
     Router::new()
-        .route("/", get(|| async { asset("text/html; charset=utf-8", include_str!("../web/index.html")) }))
-        .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_str!("../web/app.js")) }))
-        .route("/style.css", get(|| async { asset("text/css; charset=utf-8", include_str!("../web/style.css")) }))
-        .route("/favicon.svg", get(|| async { asset("image/svg+xml", include_str!("../web/favicon.svg")) }))
+        .route("/", get(|h: HeaderMap| async move { asset(&h, "text/html; charset=utf-8", include_str!("../web/index.html")) }))
+        .route("/app.js", get(|h: HeaderMap| async move { asset(&h, JS, include_str!("../web/app.js")) }))
+        .route("/city.js", get(|h: HeaderMap| async move { asset(&h, JS, include_str!("../web/city.js")) }))
+        .route("/vendor/three.min.js", get(|h: HeaderMap| async move { asset(&h, JS, include_str!("../web/vendor/three.min.js")) }))
+        .route("/style.css", get(|h: HeaderMap| async move { asset(&h, "text/css; charset=utf-8", include_str!("../web/style.css")) }))
+        .route("/favicon.svg", get(|h: HeaderMap| async move { asset(&h, "image/svg+xml", include_str!("../web/favicon.svg")) }))
         .route("/api/config", get(config))
         .route("/api/status", get(status))
         .route("/api/scan", post(start_scan))
@@ -368,8 +370,27 @@ pub fn router(state: Shared) -> Router {
         .with_state(state)
 }
 
-fn asset(content_type: &'static str, body: &'static str) -> Response {
-    ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-cache")], body).into_response()
+const JS: &str = "text/javascript; charset=utf-8";
+
+/// A file built into the binary. Browsers check it each time (no-cache), and an ETag lets them
+/// keep their copy while it is unchanged: Three.js alone is over 500 KB.
+fn asset(req: &HeaderMap, content_type: &'static str, body: &'static str) -> Response {
+    let etag = asset_etag(body);
+    let fresh = req
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim().trim_start_matches("W/") == etag));
+    let headers = [(header::CACHE_CONTROL, "no-cache".to_string()), (header::ETAG, etag)];
+    if fresh {
+        return (StatusCode::NOT_MODIFIED, headers).into_response();
+    }
+    (headers, [(header::CONTENT_TYPE, content_type)], body).into_response()
+}
+
+/// A quoted tag that changes with the file's contents (FNV-1a).
+fn asset_etag(body: &str) -> String {
+    let hash = body.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("\"{hash:016x}\"")
 }
 
 async fn config(State(st): State<Shared>) -> Json<serde_json::Value> {
@@ -1672,6 +1693,22 @@ async fn scatter(State(st): State<Shared>, Query(q): Query<ScatterQuery>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asset_etags() {
+        let body = "console.log(1)";
+        let first = asset(&HeaderMap::new(), JS, body);
+        assert_eq!(first.status(), StatusCode::OK);
+        let etag = first.headers()[header::ETAG].clone();
+        assert_ne!(asset_etag("console.log(2)"), etag.to_str().unwrap());
+
+        let mut req = HeaderMap::new();
+        req.insert(header::IF_NONE_MATCH, etag.clone());
+        assert_eq!(asset(&req, JS, body).status(), StatusCode::NOT_MODIFIED);
+        req.insert(header::IF_NONE_MATCH, format!("\"other\", W/{}", etag.to_str().unwrap()).parse().unwrap());
+        assert_eq!(asset(&req, JS, body).status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(asset(&req, JS, "changed").status(), StatusCode::OK);
+    }
 
     #[test]
     fn host_paths() {

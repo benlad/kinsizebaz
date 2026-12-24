@@ -2,6 +2,8 @@
 
 A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with a web UI.
 
+![KinSizeBaz in dark mode: the folder tree and the 3D City view](docs/screenshots/city-dark.png)
+
 - Parallel scanner (rayon). Symlinks are not followed and hard links are counted once.
 - Pseudo filesystems (proc, sysfs, cgroup, ...) are found in `/proc/self/mountinfo` and skipped.
 - Expandable folder tree with size, % of parent, change since an earlier scan, size on disk, file
@@ -11,7 +13,7 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
   size and free space.
 - Browse for the folder to scan in a lazily loaded folder tree.
 - Live view while scanning: every tab shows what there is, with a banner saying where it comes
-  from. Folder totals, treemap, rings, file types, largest files, strata and scatter grow as the
+  from. Folder totals, treemap, rings, city, file types, largest files, strata and scatter grow as the
   scan runs (scatter's ages are estimates); History and Changes show the saved scans; where the
   previous results of the same folder have more detail (scatter, the deepest strata level), they
   are shown until the scan finishes.
@@ -26,6 +28,10 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 - Squarified treemap (click to drill down, Backspace to go up), file-type breakdown, largest files.
 - Ring chart (sunburst): the folder in the centre and four levels around it, each segment's angle
   its share of its parent. Click a segment to centre it, click the centre to go up.
+- City view (3D): the treemap raised into a city. Each subfolder is a platform with its contents
+  standing on it, four levels deep; footprint is size, and height is size, number of files, or
+  flat. Drag to turn, right-drag to move, scroll to zoom, and click a block to fly into it
+  (Backspace goes up). Uses Three.js and WebGL, loaded only when the tab is opened.
 - Scan history: after each scan, a summary of its largest folders is kept (see
   [Scan history](#scan-history)). The **Changes** tab lists the folders that grew or shrank most
   since an earlier scan, and the **History** tab charts a folder's size over time, stacked by its
@@ -35,6 +41,8 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 ![Folder tree and treemap](docs/screenshots/treemap.png)
 
 ![Ring chart: the folder in the centre, each ring one level deeper](docs/screenshots/rings.png)
+
+![City: folders as raised platforms, with what they hold standing on them](docs/screenshots/city.png)
 
 ![Strata view: file age as layers](docs/screenshots/strata.png)
 
@@ -189,3 +197,6 @@ or set `--roots` when exposing it.
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+The City view includes [Three.js](https://threejs.org) (MIT licence), bundled in
+`web/vendor/three.min.js` by `scripts/build-three.sh` with its licence notice kept.

@@ -57,6 +57,7 @@
       <div class="tabs" role="tablist">
         <button role="tab" data-tab="treemap" aria-selected="true">Treemap</button>
         <button role="tab" data-tab="rings" aria-selected="false">Rings</button>
+        <button role="tab" data-tab="city" aria-selected="false">City</button>
         <button role="tab" data-tab="strata" aria-selected="false">Strata</button>
         <button role="tab" data-tab="scatter" aria-selected="false">Scatter</button>
         <button role="tab" data-tab="top" aria-selected="false">Largest files</button>
@@ -72,6 +73,24 @@
       <div id="tab-rings" class="tab treemap-wrap" hidden>
         <canvas id="rings" aria-label="Ring chart: the folder in the centre, each ring one level deeper"></canvas>
         <div id="ring-tip" class="tip" hidden></div>
+      </div>
+      <div id="tab-city" class="tab hist-wrap" hidden>
+        <div class="hist-bar">
+          <label for="city-height">Height</label>
+          <select id="city-height">
+            <option value="size">Size</option>
+            <option value="files">Number of files</option>
+            <option value="flat">Flat</option>
+          </select>
+          <button id="city-home" type="button" class="city-btn" title="Back to the starting view">Reset view</button>
+          <button id="city-top" type="button" class="city-btn" title="Look straight down, like the treemap">Top down</button>
+          <span id="city-slow" class="city-slow" hidden title="Turning on hardware acceleration in the browser's settings makes it smooth">Your browser is drawing this without the graphics card, so moving it may be slow.</span>
+          <span class="city-help muted">Drag to turn · right-drag to move · scroll to zoom · click to go in</span>
+        </div>
+        <div id="city" class="hist-stage city-stage" aria-label="City: each folder a platform with what it holds standing on it; footprint is size">
+          <div id="city-tip" class="tip" hidden></div>
+          <div id="city-msg" class="empty" hidden></div>
+        </div>
       </div>
       <div id="tab-strata" class="tab strata-wrap" hidden>
         <div class="strata-bar">
