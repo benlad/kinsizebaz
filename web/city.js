@@ -31,6 +31,9 @@ function isSoftware(gl) {
   return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
 }
 
+// `?citydebug` in the address shows how the drawing is going, to find why it is slow somewhere.
+const DEBUG = /[?&]citydebug\b/.test(location.search);
+
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 
 /**
@@ -45,6 +48,32 @@ export function createCity(host, { onHover, onPick, onMenu }) {
   const software = isSoftware(renderer.getContext());
   renderer.domElement.className = 'city-canvas';
   host.append(renderer.domElement);
+  const stats = { ticks: 0, draws: 0, ms: 0, slowest: 0, changes: 0, moves: 0, shows: 0 };
+  let debugEl = null;
+  const totals = {};
+  if (DEBUG) {
+    debugEl = document.createElement('pre');
+    debugEl.className = 'city-debug';
+    host.append(debugEl);
+    const gl = renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    let last = performance.now();
+    setInterval(() => {
+      const now = performance.now(), per = 1000 / (now - last);
+      last = now;
+      const c = renderer.domElement;
+      debugEl.textContent = [
+        `loop ${(stats.ticks * per).toFixed(0)}/s  draws ${(stats.draws * per).toFixed(0)}/s`,
+        `draw ${stats.draws ? (stats.ms / stats.draws).toFixed(1) : '-'} ms, slowest ${stats.slowest.toFixed(1)} ms`,
+        `camera changes ${(stats.changes * per).toFixed(0)}/s  pointer moves ${(stats.moves * per).toFixed(0)}/s`,
+        `updates ${(stats.shows * per).toFixed(1)}/s  boxes ${boxes.length}`,
+        `canvas ${c.width}×${c.height} at ${pixelRatio} (screen ${window.devicePixelRatio})`,
+        `${gpu}${software ? ' (software)' : ''}`,
+      ].join('\n');
+      for (const k in stats) { totals[k] = (totals[k] || 0) + stats[k]; stats[k] = 0; }
+    }, 1000);
+  }
   const labelLayer = document.createElement('div');
   labelLayer.className = 'city-labels';
   host.append(labelLayer);
@@ -65,6 +94,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
   controls.maxDistance = 900;
   controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN };
   controls.touches = { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
+  if (DEBUG) window.cityDebug = { controls, stats, totals }; // to look at from the console
 
   // Each box is the unit cube, standing on y = 0, scaled and moved into place.
   const geometry = new BoxGeometry(1, 1, 1);
@@ -105,6 +135,9 @@ export function createCity(host, { onHover, onPick, onMenu }) {
 
   /** The view from direction `dir` that frames the city: centred, as close as it fits. */
   function framed(dir, start) {
+    // Nothing to frame yet: any view will do (the bounds below would be infinite and give NaN,
+    // which the controls keep as their last position and then never see the camera move).
+    if (!fitPoints.length) return { target: start.clone(), position: dir.clone().multiplyScalar(200).add(start) };
     probe.aspect = camera.aspect;
     probe.updateProjectionMatrix();
     const target = start.clone();
@@ -211,10 +244,19 @@ export function createCity(host, { onHover, onPick, onMenu }) {
       if (t === 1) { const done = tween.done; tween = null; done(); }
     }
     if (controls.update()) dirty = true;
+    if (DEBUG) stats.ticks++;
     if (dirty) {
       dirty = false;
+      const t0 = DEBUG ? performance.now() : 0;
       renderer.render(scene, camera);
       placeLabels();
+      if (DEBUG) {
+        renderer.getContext().finish(); // wait for the graphics card, to time it too
+        const ms = performance.now() - t0;
+        stats.draws++;
+        stats.ms += ms;
+        stats.slowest = Math.max(stats.slowest, ms);
+      }
       measure(now);
     } else {
       lastDrawn = 0;
@@ -222,7 +264,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     raf = requestAnimationFrame(frame);
   }
   function kick() { if (!raf) raf = requestAnimationFrame(frame); }
-  controls.addEventListener('change', () => { dirty = true; kick(); });
+  controls.addEventListener('change', () => { stats.changes++; dirty = true; kick(); });
 
   // ---- labels ----
   // Each of the biggest boxes has its own label, measured once when the boxes change: reading a
@@ -329,6 +371,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     onHover(i >= 0 ? boxes[i] : null, e);
   }
   el.addEventListener('pointermove', (e) => {
+    stats.moves++;
     if (e.buttons) return; // dragging the camera
     moved = { clientX: e.clientX, clientY: e.clientY };
     kick();
@@ -351,6 +394,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
      * label?: text, prio?: label priority}. The camera stays put while `newKey` stays the same.
      */
     show(list, newKey) {
+      stats.shows++;
       boxes = list;
       if (!mesh || mesh.instanceMatrix.count < list.length) {
         if (mesh) { scene.remove(mesh); mesh.dispose(); }

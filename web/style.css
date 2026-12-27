@@ -531,4 +531,5 @@ table.changes .path .rest { font-style: italic; }
 .city-help { flex: 1 1 0; min-width: 0; text-align: right; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #city-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 2; }
 #city-msg[hidden] { display: none; }
+.city-debug { position: absolute; left: 8px; bottom: 8px; z-index: 3; margin: 0; padding: 6px 8px; font: 11px/1.4 ui-monospace, monospace; background: rgba(0,0,0,.65); color: #fff; border-radius: 6px; pointer-events: none; white-space: pre; }
 @media (max-width: 720px) { .city-help { display: none; } }
