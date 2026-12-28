@@ -163,6 +163,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .tab { flex: 1; min-height: 0; overflow: auto; }
 .treemap-wrap { position: relative; overflow: hidden; padding: 8px; }
 #treemap, #rings { display: block; cursor: pointer; }
+#rings[hidden] { display: none; }
 .tip {
   position: absolute; pointer-events: none; background: rgba(20, 24, 30, .92); color: #fff;
   padding: 6px 8px; border-radius: 5px; font-size: 12px; max-width: 360px; word-break: break-all; z-index: 5;
@@ -516,6 +517,16 @@ table.changes .path .rest { font-style: italic; }
 
 /* City tab (3D) */
 .city-stage { touch-action: none; }
+.rings3d { position: absolute; inset: 0; }
+.rings3d[hidden] { display: none; }
+.ring-bar { position: absolute; top: 8px; left: 8px; z-index: 3; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ring3d-tools { display: flex; gap: 6px; align-items: center; }
+.ring3d-tools[hidden] { display: none; }
+.ring-bar select { font-size: 12px; padding: 2px 4px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 3px 10px; font-size: 12px; background: var(--bg); color: inherit; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
 .city-canvas { display: block; position: absolute; inset: 0; outline: none; }
 .city-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .city-label {

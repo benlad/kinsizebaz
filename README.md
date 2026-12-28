@@ -25,7 +25,9 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
   Big bubbles on the right, in the "not used for over a year" area, are the cleanup candidates.
 - Squarified treemap (click to drill down, Backspace to go up), file-type breakdown, largest files.
 - Ring chart (sunburst): the folder in the centre and four levels around it, each segment's angle
-  its share of its parent. Click a segment to centre it, click the centre to go up.
+  its share of its parent. Click a segment to centre it, click the centre to go up. Switch it
+  to 3D to raise the rings into blocks you can turn and zoom, their height showing size, level
+  or number of files.
 - City view (3D): the treemap raised into a city. Each subfolder is a platform with its contents
   standing on it, four levels deep; footprint is size, and height is size, number of files, or
   flat. Drag to turn, right-drag to move, scroll to zoom, and click a block to fly into it

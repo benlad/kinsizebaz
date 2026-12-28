@@ -72,6 +72,23 @@
       </div>
       <div id="tab-rings" class="tab treemap-wrap" hidden>
         <canvas id="rings" aria-label="Ring chart: the folder in the centre, each ring one level deeper"></canvas>
+        <div id="rings3d" class="rings3d city-stage" hidden aria-label="Ring chart in 3D: drag to turn, right-drag to move, scroll to zoom, click to go in"></div>
+        <div class="ring-bar">
+          <div class="seg" role="group" aria-label="Ring chart style">
+            <button id="ring-2d" type="button" aria-pressed="true">2D</button>
+            <button id="ring-3d" type="button" aria-pressed="false">3D</button>
+          </div>
+          <span id="ring3d-tools" class="ring3d-tools" hidden>
+            <select id="ring-height" aria-label="Height" title="What the height shows">
+              <option value="size">Height: size</option>
+              <option value="levels">Height: levels</option>
+              <option value="files">Height: files</option>
+              <option value="flat">Flat</option>
+            </select>
+            <button id="ring-home" type="button" class="city-btn" title="Back to the starting view">Reset view</button>
+            <button id="ring-top" type="button" class="city-btn" title="Look straight down, like the 2D chart">Top down</button>
+          </span>
+        </div>
         <div id="ring-tip" class="tip" hidden></div>
       </div>
       <div id="tab-city" class="tab hist-wrap" hidden>

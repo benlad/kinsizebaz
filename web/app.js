@@ -1629,6 +1629,8 @@ function ringLabel(ctx, seg, dark) {
 }
 
 function drawRings() {
+  showRingStyle();
+  if (rg3d) { drawRings3d(); return; }
   const wrap = rgCanvas.parentElement;
   const W = wrap.clientWidth - 16;
   const H = wrap.clientHeight - 16;
@@ -1781,7 +1783,147 @@ rgCanvas.addEventListener('contextmenu', (e) => {
   openMenu(e.clientX, e.clientY, absPath(h.other || h.center || h.node.dir ? h.rel : parentOf(h.rel)));
 });
 
-new ResizeObserver(() => requestAnimationFrame(drawRings)).observe(rgCanvas.parentElement);
+new ResizeObserver(() => requestAnimationFrame(() => { if (!rg3d) drawRings(); })).observe(rgCanvas.parentElement);
+
+// ---------- rings in 3D ----------
+// The ring chart raised into 3D with city.js: each segment a block of a ring, the folder a disc
+// in the middle. The same data and the same clicks as the flat chart.
+const rg3Host = $('#rings3d');
+const rg3Height = $('#ring-height');
+const R3 = { center: 10, gap: 0.25 }; // the disc's radius and the gaps (the ground's radius is 50)
+let rg3d = loadView().ring3d === true;
+let ring3d = null; // the 3D view, once loaded
+let ring3dLoad = null;
+let rg3Flying = false;
+if (['size', 'levels', 'files', 'flat'].includes(loadView().ringHeight)) rg3Height.value = loadView().ringHeight;
+
+function showRingStyle() {
+  $('#ring-2d').setAttribute('aria-pressed', !rg3d);
+  $('#ring-3d').setAttribute('aria-pressed', rg3d);
+  $('#ring3d-tools').hidden = !rg3d;
+  rgCanvas.hidden = rg3d;
+  rg3Host.hidden = !rg3d;
+  if (rg3d) rgTip.hidden = true;
+}
+
+function loadRing3d() {
+  if (!ring3dLoad) {
+    ring3dLoad = import('/city.js')
+      .then((m) => (ring3d = m.createCity(rg3Host, { onHover: ring3Hover, onPick: ring3Pick, onMenu: ring3Menu })))
+      .catch((e) => {
+        console.error(e);
+        ring3dLoad = null;
+        rg3d = false; // back to the flat chart, which always works
+        drawRings();
+        return null;
+      });
+  }
+  return ring3dLoad;
+}
+
+/** Segments for city.js: the folder `data` as a disc with rings around it. */
+function ring3Layout(data, rel) {
+  const dark = isDark();
+  const mode = rg3Height.value;
+  const totalFiles = Math.max(1, data.files || 1);
+  const w = (50 - R3.center) / RING_LEVELS;
+  const height = (node, other, depth) => {
+    if (mode === 'flat') return 1.2;
+    if (mode === 'levels') return 3 * (RING_LEVELS + 1 - depth);
+    if (mode === 'files') return other || !node.dir ? 1 : 1 + (24 * Math.log1p(node.files || 0)) / Math.log1p(totalFiles);
+    return 1 + 26 * Math.sqrt(node.size / data.size); // size
+  };
+  const items = [{
+    sector: true, a0: 0, a1: TAU, r1: 0, r2: R3.center - R3.gap / 2, y: 0, h: height(data, false, 0),
+    hsl: cityColor(210, 0, dark, 'platform'), node: data, rel, center: true,
+    label: rel ? data.name : rootName || data.name, prio: Infinity,
+  }];
+  const level = (node, nrel, a0, span, depth, hue) => {
+    if (depth > RING_LEVELS || !node.size) return;
+    const r1 = R3.center + (depth - 1) * w + R3.gap / 2;
+    const r2 = r1 + w - R3.gap;
+    const rm = (r1 + r2) / 2;
+    let a = a0;
+    ringItems(node).forEach((it, i) => {
+      const c = it.node;
+      const s = (span * c.size) / node.size;
+      const start = a;
+      a += s;
+      if (s < MIN_ANGLE || s * rm < 0.15) return;
+      const other = !!it.other;
+      const crel = other ? nrel : join(nrel, c.name);
+      const hh = depth === 1 ? (i * 137.508 + 210) % 360 : hue;
+      const g = Math.min(R3.gap / rm, s * 0.2) / 2; // the gap between neighbours, as an angle
+      const hsl = cityColor(hh, depth, dark, other ? 'other' : c.dir ? 'folder' : 'file');
+      if (i % 2 && !other) hsl[2] += dark ? 0.05 : -0.05; // neighbours of one hue a little apart
+      const seg = {
+        sector: true, a0: start + g, a1: start + s - g, r1, r2, y: 0, h: height(c, other, depth),
+        hsl, node: c, rel: crel, other, depth,
+      };
+      if (depth <= 2 && !other) { seg.label = c.name; seg.prio = depth === 1 ? c.size : c.size / 4; }
+      items.push(seg);
+      if (!other && c.children) level(c, crel, start, s, depth + 1, hh);
+    });
+  };
+  level(data, rel, 0, TAU, 1, 0);
+  return items;
+}
+
+async function drawRings3d() {
+  if (activeTab !== 'rings') return; // Three.js is only loaded for the tab
+  const want = rgData;
+  const view = ring3d || (await loadRing3d());
+  if (!view || want !== rgData || !rg3d) return;
+  if (!rgData || !rgData.data.dir || !rgData.data.size) { view.show([], null); return; }
+  view.show(ring3Layout(rgData.data, rgData.rel), `${rootName}|${rgData.rel}`);
+}
+
+function ring3Hover(b, e) {
+  if (!b || rg3Flying) { rgTip.hidden = true; return; }
+  rgTip.textContent = '';
+  const n = b.node;
+  if (b.center) {
+    rgTip.append(el('div', null, b.rel || rootName || n.name));
+    rgTip.append(el('div', null, `${fmtSize(n.size)} · ${fmtNum(n.files)} files`));
+    if (b.rel) rgTip.append(el('div', 'muted', 'Click to go up'));
+  } else {
+    rgTip.append(el('div', null, b.other ? n.name : b.rel));
+    rgTip.append(el('div', null, `${fmtSize(n.size)} · ${pct(n.size, rgData.data.size).toFixed(1)}%`));
+    if (n.dir) rgTip.append(el('div', null, `${fmtNum(n.files)} files`));
+    if (!b.other && (n.dir || rgData.live)) rgTip.append(el('div', 'muted', 'Click to go in'));
+  }
+  placeTip(rgTip, e);
+}
+async function ring3Pick(b) {
+  if (b.other || !rgData || rg3Flying) return;
+  if (b.center) { if (b.rel) ringGo(parentOf(b.rel)); return; }
+  const target = b.node.dir || rgData.live ? b.rel : parentOf(b.rel);
+  if (target === rgData.rel) return;
+  rgTip.hidden = true;
+  rg3Flying = true;
+  try { await ring3d.flyTo(b); } finally { rg3Flying = false; }
+  ringGo(target);
+}
+function ring3Menu(b, e) {
+  if (!rootName) return;
+  rgTip.hidden = true;
+  openMenu(e.clientX, e.clientY, absPath(b.other || b.center || b.node.dir ? b.rel : parentOf(b.rel)));
+}
+
+for (const [id, on] of [['#ring-2d', false], ['#ring-3d', true]]) {
+  $(id).addEventListener('click', () => {
+    if (rg3d === on) return;
+    rg3d = on;
+    saveView({ ring3d: on });
+    drawRings();
+  });
+}
+rg3Height.addEventListener('change', () => {
+  saveView({ ringHeight: rg3Height.value });
+  drawRings3d();
+});
+$('#ring-home').addEventListener('click', () => ring3d && ring3d.home());
+$('#ring-top').addEventListener('click', () => ring3d && ring3d.top());
 
 // ---------- city ----------
 // The treemap in 3D: the folder is the ground, each subfolder a platform raised on it with its
