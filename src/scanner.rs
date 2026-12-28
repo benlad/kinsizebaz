@@ -14,12 +14,69 @@ use std::time::UNIX_EPOCH;
 /// Folders with at least this many entries have their entries looked up in parallel.
 const PAR_STAT: usize = 64;
 
+/// The most threads a scan uses, whatever is asked for.
+pub const MAX_THREADS: usize = 256;
+
+/// How many threads scan: a fixed number, or so many per core.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Threads {
+    Fixed(usize),
+    PerCore(f64),
+}
+
+impl Threads {
+    /// `16` for 16 threads, `4x` (or `1.5x`, `4×`, `4 per core`) for so many per core.
+    pub fn parse(s: &str) -> Result<Threads, String> {
+        let t = s.trim().to_lowercase();
+        let per_core = ["per core", "x", "×"].iter().find_map(|end| t.strip_suffix(end));
+        let bad = || format!("\"{}\" is not a number of threads, such as 16, or so many per core, such as 4x", s.trim());
+        match per_core {
+            Some(f) => {
+                let f: f64 = f.trim().parse().map_err(|_| bad())?;
+                if !(f > 0.0 && f <= MAX_THREADS as f64) {
+                    return Err(format!("Use more than 0 and at most {MAX_THREADS} threads per core"));
+                }
+                Ok(Threads::PerCore(f))
+            }
+            None => {
+                let n: usize = t.parse().map_err(|_| bad())?;
+                if !(1..=MAX_THREADS).contains(&n) {
+                    return Err(format!("Use 1 to {MAX_THREADS} threads"));
+                }
+                Ok(Threads::Fixed(n))
+            }
+        }
+    }
+
+    /// The number of threads on this machine.
+    pub fn count(self) -> usize {
+        match self {
+            Threads::Fixed(n) => n,
+            Threads::PerCore(f) => ((cores() as f64 * f).round() as usize).max(1),
+        }
+        .min(MAX_THREADS)
+    }
+}
+
+impl std::fmt::Display for Threads {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Threads::Fixed(n) => write!(f, "{n}"),
+            Threads::PerCore(x) => write!(f, "{x}x"),
+        }
+    }
+}
+
+/// The cores this process may use.
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
 /// How many threads scan at once by default. Scanning mostly waits for the disk, and disks
 /// (spinning ones and RAID most of all) answer faster with many requests queued, so this is
 /// well above the number of cores.
 pub fn default_threads() -> usize {
-    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    (cores * 4).clamp(16, 64)
+    (cores() * 4).clamp(16, 64)
 }
 
 /// Kernel/virtual filesystems that never hold user data and must not be walked.
@@ -1078,5 +1135,23 @@ mod tests {
         let got = parse_mountinfo(text);
         let want: Vec<PathBuf> = ["/proc", "/sys", "/host/my proc"].iter().map(PathBuf::from).collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn threads_parse() {
+        assert_eq!(Threads::parse("16"), Ok(Threads::Fixed(16)));
+        assert_eq!(Threads::parse(" 4x "), Ok(Threads::PerCore(4.0)));
+        assert_eq!(Threads::parse("1.5X"), Ok(Threads::PerCore(1.5)));
+        assert_eq!(Threads::parse("2×"), Ok(Threads::PerCore(2.0)));
+        assert_eq!(Threads::parse("3 per core"), Ok(Threads::PerCore(3.0)));
+        for bad in ["", "0", "x", "-2x", "0x", "lots", "1000"] {
+            assert!(Threads::parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(Threads::PerCore(4.0).to_string(), "4x");
+        assert_eq!(Threads::PerCore(1.5).to_string(), "1.5x");
+        assert_eq!(Threads::Fixed(16).to_string(), "16");
+        assert_eq!(Threads::Fixed(16).count(), 16);
+        assert_eq!(Threads::PerCore(0.01).count(), 1);
+        assert_eq!(Threads::PerCore(2.0).count(), (cores() * 2).min(MAX_THREADS));
     }
 }

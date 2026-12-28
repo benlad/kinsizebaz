@@ -102,6 +102,9 @@ pub struct Settings {
     /// Browser window title; none means the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Scan threads, as `scanner::Threads` writes them (16, 4x); none means the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_threads: Option<String>,
 }
 
 fn yes() -> bool {
@@ -110,7 +113,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rescan: None, rescan_path: None, scan_at_startup: true, last_scanned: None, history_folders: None, title: None }
+        Settings { rescan: None, rescan_path: None, scan_at_startup: true, last_scanned: None, history_folders: None, title: None, scan_threads: None }
     }
 }
 
@@ -321,6 +324,7 @@ mod tests {
             last_scanned: Some("/home".into()),
             history_folders: Some(2500),
             title: Some("MyServer01".into()),
+            scan_threads: Some("4x".into()),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

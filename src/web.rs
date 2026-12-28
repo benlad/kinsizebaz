@@ -191,6 +191,13 @@ impl AppState {
         self.locked_title().map(str::to_string).or_else(|| self.settings.lock().unwrap().title.clone())
     }
 
+    /// Scan threads from the UI's setting, unless `--scan-threads` overrides it; none: the default.
+    fn scan_threads(&self) -> Option<scanner::Threads> {
+        self.args.scan_threads.or_else(|| {
+            self.settings.lock().unwrap().scan_threads.as_deref().and_then(|t| scanner::Threads::parse(t).ok())
+        })
+    }
+
     /// How many folders each history summary keeps; 0: history is off.
     fn history_folders(&self) -> usize {
         self.settings.lock().unwrap().history_folders.unwrap_or(history::DEFAULT_FOLDERS)
@@ -363,6 +370,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/history", get(history_series))
         .route("/api/history/scans", get(history_scans))
         .route("/api/title", axum::routing::put(put_title))
+        .route("/api/scan-threads", axum::routing::put(put_scan_threads))
         .route("/api/history/settings", axum::routing::put(put_history_settings))
         .route("/api/disk", get(disk))
         .route("/api/history/records", get(history_records).delete(delete_history_records))
@@ -401,6 +409,11 @@ async fn config(State(st): State<Shared>) -> Json<serde_json::Value> {
         "last_scanned": st.settings.lock().unwrap().last_scanned.as_ref().map(|p| st.show(p)),
         "title": st.title(),
         "title_locked": st.locked_title().is_some(),
+        "scan_threads": st.scan_threads().map(|t| t.to_string()),
+        "scan_threads_locked": st.args.scan_threads.is_some(),
+        "scan_threads_count": st.scan_threads().map_or_else(scanner::default_threads, scanner::Threads::count),
+        "scan_threads_default": scanner::default_threads(),
+        "cores": scanner::cores(),
         "settings_path": st.settings_path.as_ref().map(|p| p.display().to_string()),
     }))
 }
@@ -423,6 +436,25 @@ async fn put_title(State(st): State<Shared>, Json(req): Json<TitleIn>) -> Result
         return Err(ApiError(StatusCode::BAD_REQUEST, format!("Keep the title to {MAX_TITLE} characters")));
     }
     st.update_settings(|s| s.title = title).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(config(State(st)).await)
+}
+
+#[derive(Deserialize)]
+struct ThreadsIn {
+    /// Empty or missing: the default.
+    threads: Option<String>,
+}
+
+/// Set the scan threads (used from the next scan): a number, or so many per core (4x).
+async fn put_scan_threads(State(st): State<Shared>, Json(req): Json<ThreadsIn>) -> Result<Json<serde_json::Value>, ApiError> {
+    if st.args.scan_threads.is_some() {
+        return Err(ApiError(StatusCode::CONFLICT, "The scan threads are set with KSB_SCAN_THREADS or --scan-threads when the server starts".into()));
+    }
+    let threads = match req.threads.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => Some(scanner::Threads::parse(t).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?.to_string()),
+        None => None,
+    };
+    st.update_settings(|s| s.scan_threads = threads).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(config(State(st)).await)
 }
 
@@ -585,7 +617,8 @@ fn start_scan_task(st: &Shared, path: PathBuf, keep_previous: bool, reuse: Optio
     }
 
     let st = st.clone();
-    let opts = st.args.scan_options();
+    let mut opts = st.args.scan_options();
+    opts.threads = st.scan_threads().map_or(0, scanner::Threads::count);
     tokio::task::spawn_blocking(move || {
         if let Some((from, _)) = &reuse {
             println!("Scanning {}, reusing the results for {}", path.display(), from.display());

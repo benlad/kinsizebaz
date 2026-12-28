@@ -115,7 +115,7 @@ Linux only: the build fails on other platforms by design.
 | `--host-root` | `KSB_HOST_ROOT` | (none; `/host` in the image) | Where the host's `/` is mounted in a container. Paths in the UI and the API are then the host's (`/media`, not `/host/media`) |
 | `--exclude` | `KSB_EXCLUDE` | | Extra folders to skip |
 | `--one-file-system` | `KSB_ONE_FILE_SYSTEM` | off | Don't cross mount points |
-| `--scan-threads` | `KSB_SCAN_THREADS` | 4 per core (16–64) | Folders and files read at once. Disks answer faster with many requests queued |
+| `--scan-threads` | `KSB_SCAN_THREADS` | 4 per core (16–64) | Folders and files read at once: a number (`16`) or so many per core (`4x`). Disks answer faster with many requests queued. Overrides, and locks, the setting in the UI |
 | `--scan` | `KSB_SCAN` | | Folder to scan at startup |
 | `--rescan` | `KSB_RESCAN` | | Rescan the last scanned folder daily at a local time (`03:00`), weekly on a day at a local time (`sun 03:00`), or at an interval after the last scan ended (`30m`, `6h`, `1d`). Overrides, and locks, the schedule set in the UI |
 | `--title` | `KSB_TITLE` | `KinSizeBaz` | Browser window title, such as the server's name (`MyServer01`), to tell servers apart. Overrides, and locks, the title set in the UI |

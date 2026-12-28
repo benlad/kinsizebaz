@@ -3339,6 +3339,8 @@ const settingsDlg = $('#settings');
 let schedSaved = null;
 let histSaved = null;
 let titleSaved = null;
+let threadsSaved = null; // the saved scan threads as shown in the field; null: can't be changed here
+let threadsConfig = null;
 
 /** Show the window title from /api/config's answer. */
 function applyTitle(config) {
@@ -3436,6 +3438,7 @@ async function openSettings({ path, section = 'settings-sched' } = {}) {
   schedErr.textContent = '';
   $('#hist-err').textContent = '';
   $('#title-err').textContent = '';
+  $('#threads-err').textContent = '';
   const [c, config] = await Promise.all([
     api('/api/schedule').catch((e) => e),
     api('/api/config').catch((e) => e),
@@ -3445,7 +3448,11 @@ async function openSettings({ path, section = 'settings-sched' } = {}) {
     titleSaved = null;
     $('#title-input').disabled = true;
     $('#title-err').textContent = `Could not load the title: ${config.message}`;
+    threadsSaved = null;
+    $('#threads-input').disabled = true;
+    $('#threads-err').textContent = `Could not load the scan settings: ${config.message}`;
   } else {
+    fillThreads(config);
     applyTitle(config);
     $('#title-input').value = config.title || '';
     $('#title-input').disabled = config.title_locked;
@@ -3477,6 +3484,34 @@ async function openSettings({ path, section = 'settings-sched' } = {}) {
   // Focus the open section's tab, not the scrolling body.
   $(`.settings-nav [aria-controls="${section}"]`).focus({ focusVisible: false });
 }
+
+/** The Scanning section from /api/config. */
+function fillThreads(config) {
+  threadsConfig = config;
+  $('#threads-input').value = config.scan_threads || '';
+  $('#threads-input').placeholder = `${config.scan_threads_default}`;
+  $('#threads-input').disabled = config.scan_threads_locked;
+  $('#threads-locked').hidden = !config.scan_threads_locked;
+  $('#threads-cores').textContent = config.cores === 1 ? '1 core' : `${config.cores} cores`;
+  threadsSaved = config.scan_threads_locked ? null : $('#threads-input').value.trim();
+  showThreadsCount();
+}
+
+/** What the threads field comes to on this server, as it is typed. */
+function showThreadsCount() {
+  const c = threadsConfig;
+  if (!c) return;
+  const t = $('#threads-input').value.trim().toLowerCase();
+  let n = null;
+  if (!t) n = c.scan_threads_default;
+  else {
+    const per = t.match(/^(\d+(?:\.\d+)?)\s*(?:x|×|per core)$/);
+    if (per && +per[1] > 0) n = Math.min(256, Math.max(1, Math.round(c.cores * +per[1])));
+    else if (/^\d+$/.test(t) && +t >= 1 && +t <= 256) n = +t;
+  }
+  $('#threads-count').textContent = n == null ? '' : `= ${n} thread${n === 1 ? '' : 's'}${t ? '' : ' (default)'}`;
+}
+$('#threads-input').addEventListener('input', showThreadsCount);
 
 /** The schedule section as sent to PUT /api/schedule. */
 function scheduleBody() {
@@ -3514,6 +3549,7 @@ $('#settings-save').addEventListener('click', async () => {
   schedErr.textContent = '';
   $('#hist-err').textContent = '';
   $('#title-err').textContent = '';
+  $('#threads-err').textContent = '';
   let ok = true;
   if (schedSaved !== null && scheduleBody() !== schedSaved) {
     try {
@@ -3544,6 +3580,19 @@ $('#settings-save').addEventListener('click', async () => {
       $('#hist-err').textContent = e.message;
     }
   }
+  const threads = $('#threads-input').value.trim();
+  if (threadsSaved !== null && threads !== threadsSaved) {
+    try {
+      fillThreads(await api('/api/scan-threads', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ threads }),
+      }));
+    } catch (e) {
+      ok = false;
+      $('#threads-err').textContent = e.message;
+    }
+  }
   const title = $('#title-input').value.trim();
   if (titleSaved !== null && title !== titleSaved) {
     try {
@@ -3563,7 +3612,7 @@ $('#settings-save').addEventListener('click', async () => {
     settingsDlg.close();
   } else {
     // Show the first section that could not be saved.
-    const failed = ['#sched-err', '#hist-err', '#title-err'].find((id) => $(id).textContent);
+    const failed = ['#sched-err', '#hist-err', '#threads-err', '#title-err'].find((id) => $(id).textContent);
     if (failed) showSettingsSection($(failed).closest('.settings-section').id);
   }
 });
