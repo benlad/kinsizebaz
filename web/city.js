@@ -217,6 +217,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
   let fitPoints = [];
   let groundPoints = []; // the corners of the ground
   let fitCenter = new Vector3(0, 4, 0);
+  let homeDir = VIEW_DIR; // where the starting view looks from
   const probe = new PerspectiveCamera(FOV, 1, 0.5, 4000);
   const pt = new Vector3();
 
@@ -264,7 +265,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     }
     return { target, position: dir.clone().multiplyScalar(dist).add(target) };
   }
-  const homeView = () => framed(VIEW_DIR, fitCenter);
+  const homeView = () => framed(homeDir, fitCenter);
   const DOWN = new Vector3(0, 1, 0.0001).normalize(); // looking straight down, the far side up
   const topView = () => framed(DOWN, new Vector3(fitCenter.x, 0, fitCenter.z));
   /** Straight down at the ground, which fills the canvas but `pad` pixels each side: as the 2D chart. */
@@ -286,6 +287,38 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     fitPoints = [...groundPoints];
     for (const b of tall) for (const p of cornersOf(b)) fitPoints.push(new Vector3(...p));
     fitCenter = new Vector3((x0 + x1) / 2, 0, (z0 + z1) / 2);
+    homeDir = list.some((b) => b.sector) ? lowSide(list) : VIEW_DIR;
+  }
+
+  /**
+   * For rings: the starting view, turned round so the lowest side of the rings is at the front
+   * and the tallest segments stand behind, where they hide nothing.
+   */
+  function lowSide(list) {
+    const segs = list.filter((b) => b.sector && b.r1 > 0)
+      .map((b) => ({ a: (b.a0 + b.a1) / 2, w: (b.a1 - b.a0) * (b.r2 * b.r2 - b.r1 * b.r1), h: b.h }));
+    const usual = Math.atan2(VIEW_DIR.x, -VIEW_DIR.z); // the compass angle of the usual view
+    const score = (t) => {
+      let sum = 0, wsum = 0;
+      for (const s of segs) {
+        const f = Math.cos(s.a - t); // how far round to the front it is
+        if (f > 0) { sum += s.w * f * s.h; wsum += s.w * f; }
+      }
+      return wsum ? sum / wsum : 0;
+    };
+    const steps = 72, scores = [];
+    for (let i = 0; i < steps; i++) scores.push(score((i / steps) * 2 * Math.PI));
+    const lo = Math.min(...scores), hi = Math.max(...scores);
+    // Of the sides about as low as the lowest, the one nearest the usual view.
+    let best = usual, bestTurn = Infinity;
+    scores.forEach((v, i) => {
+      if (v > lo + (hi - lo) * 0.05) return;
+      const t = (i / steps) * 2 * Math.PI;
+      const turn = Math.abs(Math.atan2(Math.sin(t - usual), Math.cos(t - usual)));
+      if (turn < bestTurn) { best = t; bestTurn = turn; }
+    });
+    const flat = Math.hypot(VIEW_DIR.x, VIEW_DIR.z);
+    return new Vector3(flat * Math.sin(best), VIEW_DIR.y, -flat * Math.cos(best));
   }
 
   function setView(v) {
