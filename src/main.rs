@@ -37,6 +37,11 @@ pub struct Args {
     #[arg(long, env = "KSB_ONE_FILE_SYSTEM")]
     pub one_file_system: bool,
 
+    /// How many folders and files to read at once while scanning. Disks answer faster with
+    /// many requests queued, so more threads than cores helps. [default: 4 per core, 16 to 64]
+    #[arg(long, env = "KSB_SCAN_THREADS")]
+    pub scan_threads: Option<usize>,
+
     /// Start scanning this directory at startup.
     #[arg(long, env = "KSB_SCAN")]
     pub scan: Option<PathBuf>,
@@ -64,6 +69,7 @@ impl Args {
         scanner::ScanOptions {
             one_file_system: self.one_file_system,
             exclude: self.exclude.iter().filter(|p| !p.as_os_str().is_empty()).cloned().collect(),
+            threads: self.scan_threads.unwrap_or(0),
         }
     }
 }

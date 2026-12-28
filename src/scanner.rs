@@ -11,6 +11,17 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
+/// Folders with at least this many entries have their entries looked up in parallel.
+const PAR_STAT: usize = 64;
+
+/// How many threads scan at once by default. Scanning mostly waits for the disk, and disks
+/// (spinning ones and RAID most of all) answer faster with many requests queued, so this is
+/// well above the number of cores.
+pub fn default_threads() -> usize {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    (cores * 4).clamp(16, 64)
+}
+
 /// Kernel/virtual filesystems that never hold user data and must not be walked.
 const PSEUDO_FS: &[&str] = &[
     "proc", "sysfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "debugfs", "tracefs", "securityfs",
@@ -159,6 +170,8 @@ pub struct ScanOptions {
     pub one_file_system: bool,
     /// Absolute directory paths to skip entirely (in addition to pseudo-filesystem mounts).
     pub exclude: Vec<PathBuf>,
+    /// Threads reading the disk at once; 0 for `default_threads()`.
+    pub threads: usize,
 }
 
 struct Ctx<'a> {
@@ -383,6 +396,14 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> std::io::Re
 /// inside `root`, the complete parts of that result are taken over instead of read again.
 /// Hard links between the reused part and the rest are not matched up.
 pub fn scan_reusing(root: &Path, opts: &ScanOptions, progress: &Progress, reuse: Option<(&Path, &Node)>) -> std::io::Result<Node> {
+    let threads = if opts.threads > 0 { opts.threads } else { default_threads() };
+    match rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("scan-{i}")).build() {
+        Ok(pool) => pool.install(|| scan_in_pool(root, opts, progress, reuse)),
+        Err(_) => scan_in_pool(root, opts, progress, reuse), // rayon's shared pool
+    }
+}
+
+fn scan_in_pool(root: &Path, opts: &ScanOptions, progress: &Progress, reuse: Option<(&Path, &Node)>) -> std::io::Result<Node> {
     let md = fs::metadata(root)?;
     let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     progress.started.store(now, Relaxed);
@@ -525,16 +546,28 @@ fn scan_dir_inner<'a>(
         }
     };
 
+    let mut listed = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(e) => listed.push(e),
+            Err(_) => {
+                node.error = true;
+                p.errors.fetch_add(1, Relaxed);
+            }
+        }
+    }
+    // DirEntry::metadata does not follow symlinks. Each lookup can wait for the disk, so in
+    // big folders they run in parallel.
+    let looked_up: Vec<_> = if listed.len() >= PAR_STAT {
+        listed.into_par_iter().map(|e| { let md = e.metadata(); (e, md) }).collect()
+    } else {
+        listed.into_iter().map(|e| { let md = e.metadata(); (e, md) }).collect()
+    };
+
     let mut subdirs = Vec::new();
     let (mut own_size, mut own_alloc, mut own_files) = (0u64, 0u64, 0u64);
-    for entry in entries {
-        let Ok(entry) = entry else {
-            node.error = true;
-            p.errors.fetch_add(1, Relaxed);
-            continue;
-        };
-        // DirEntry::metadata does not follow symlinks.
-        let Ok(md) = entry.metadata() else {
+    for (entry, md) in looked_up {
+        let Ok(md) = md else {
             node.error = true;
             p.errors.fetch_add(1, Relaxed);
             continue;
