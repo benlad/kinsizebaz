@@ -278,8 +278,10 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     for (const b of list) {
       for (const [x, , z] of cornersOf(b, 0)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
     }
+    // Rings fill a circle round the middle, whichever parts of it have segments: frame the whole
+    // circle, as the 2D chart does, so one turns into the other in place.
+    if (list.some((b) => b.sector)) { x0 = z0 = -50; x1 = z1 = 50; }
     const tall = list.slice().sort((a, b) => b.y + b.h - (a.y + a.h)).slice(0, FIT_BOXES);
-    fitPoints = [];
     groundPoints = [[x0, z0], [x1, z0], [x0, z1], [x1, z1]].map(([x, z]) => new Vector3(x, 0, z));
     fitPoints = [...groundPoints];
     for (const b of tall) for (const p of cornersOf(b)) fitPoints.push(new Vector3(...p));
