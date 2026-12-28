@@ -28,10 +28,11 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
   its share of its parent. Click a segment to centre it, click the centre to go up. Switch it
   to 3D to raise the rings into blocks you can turn and zoom, their height showing size, level
   or number of files.
-- 3D treemap: switch the treemap to 3D to raise it into a city. Each subfolder is a platform with
-  its contents standing on it, four levels deep; footprint is size, and height is size, number of
-  files, or flat. Drag to turn, right-drag to move, scroll to zoom, and click a block to fly into
-  it (Backspace goes up). Uses Three.js and WebGL, loaded only when 3D is first shown.
+- 3D treemap: switch the treemap to 3D and it rises into a city (and sinks back flat on the way to
+  2D). Each subfolder is a platform with its contents standing on it, four levels deep; footprint
+  is size, and height is size, number of files, or flat. Drag to turn, right-drag to move, scroll
+  to zoom, and click a block to fly into it (Backspace goes up). Uses Three.js and WebGL, loaded
+  only when 3D is first shown.
 - Scan history: after each scan, a summary of its largest folders is kept (see
   [Scan history](#scan-history)). The **Changes** tab lists the folders that grew or shrank most
   since an earlier scan, and the **History** tab charts a folder's size over time, stacked by its

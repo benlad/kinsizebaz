@@ -233,6 +233,44 @@ let serverInstance = null; // changes when the server restarts
 let pollTimer = null;
 let activeTab = 'treemap';
 let tm3d = loadView().tm3d === true; // the treemap in 3D (city.js)
+let tmMorph = null; // turning between 2D and 3D: 'rise' (waiting for the 3D view to draw), 'busy'
+
+const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Fade the 3D view `host`, which lies over the 2D chart `cv`, in or out; then hide the one not shown. */
+function crossfade(host, cv, fadeIn, ms = 250) {
+  return new Promise((resolve) => {
+    cv.hidden = false;
+    host.hidden = false;
+    host.style.transition = 'none';
+    host.style.opacity = fadeIn ? '0' : '1';
+    void host.offsetWidth; // start from there
+    host.style.transition = `opacity ${ms}ms ease`;
+    host.style.opacity = fadeIn ? '1' : '0';
+    setTimeout(() => {
+      host.style.transition = '';
+      host.style.opacity = '';
+      (fadeIn ? cv : host).hidden = true;
+      resolve();
+    }, ms);
+  });
+}
+
+/** From the 2D chart to the 3D view: it lies flat, seen from above like the 2D chart, fades in over it, then stands up. */
+async function riseIn(view, host, cv, pad) {
+  view.flat(pad);
+  await crossfade(host, cv, true);
+  await view.rise();
+}
+
+/** A rise that can't happen (no data, no WebGL): show the 3D view as it is. Returns the new morph state. */
+function endRise(state, host, cv) {
+  if (state !== 'rise') return state;
+  host.style.opacity = '';
+  host.hidden = false;
+  cv.hidden = true;
+  return null;
+}
 let detailToken = 0;
 
 // Live view while a scan runs: folder totals so far, drawn from /api/live.
@@ -1135,8 +1173,9 @@ function refreshDetail() {
     renderSavedOnly();
   } else {
     renderViewNote();
-    if (loadedId != null) renderDetail();
+    if (loadedId != null) return renderDetail();
   }
+  return Promise.resolve();
 }
 
 // ---------- sortable tables ----------
@@ -1796,15 +1835,17 @@ let rg3d = loadView().ring3d === true;
 let ring3d = null; // the 3D view, once loaded
 let ring3dLoad = null;
 let rg3Flying = false;
+let rgMorph = null; // as tmMorph, for the rings
 if (['size', 'levels', 'files', 'flat'].includes(loadView().ringHeight)) rg3Height.value = loadView().ringHeight;
 
 function showRingStyle() {
   $('#ring-2d').setAttribute('aria-pressed', !rg3d);
   $('#ring-3d').setAttribute('aria-pressed', rg3d);
   $('#ring3d-tools').hidden = !rg3d;
+  if (rg3d) rgTip.hidden = true;
+  if (rgMorph) return; // the morph shows and hides the charts
   rgCanvas.hidden = rg3d;
   rg3Host.hidden = !rg3d;
-  if (rg3d) rgTip.hidden = true;
 }
 
 function loadRing3d() {
@@ -1874,13 +1915,22 @@ async function drawRings3d() {
   if (activeTab !== 'rings') return; // Three.js is only loaded for the tab
   const want = rgData;
   const view = ring3d || (await loadRing3d());
-  if (!view || want !== rgData || !rg3d) return;
-  if (!rgData || !rgData.data.dir || !rgData.data.size) { view.show([], null); return; }
+  if (!view) { rgMorph = endRise(rgMorph, rg3Host, rgCanvas); return; }
+  if (want !== rgData || !rg3d) return;
+  if (!rgData || !rgData.data.dir || !rgData.data.size) {
+    view.show([], null);
+    rgMorph = endRise(rgMorph, rg3Host, rgCanvas);
+    return;
+  }
   view.show(ring3Layout(rgData.data, rgData.rel), `${rootName}|${rgData.rel}`);
+  if (rgMorph === 'rise') {
+    rgMorph = 'busy';
+    riseIn(view, rg3Host, rgCanvas, 16).finally(() => { rgMorph = null; });
+  }
 }
 
 function ring3Hover(b, e) {
-  if (!b || rg3Flying) { rgTip.hidden = true; return; }
+  if (!b || rg3Flying || rgMorph) { rgTip.hidden = true; return; }
   rgTip.textContent = '';
   const n = b.node;
   if (b.center) {
@@ -1896,7 +1946,7 @@ function ring3Hover(b, e) {
   placeTip(rgTip, e);
 }
 async function ring3Pick(b) {
-  if (b.other || !rgData || rg3Flying) return;
+  if (b.other || !rgData || rg3Flying || rgMorph) return;
   if (b.center) { if (b.rel) ringGo(parentOf(b.rel)); return; }
   const target = b.node.dir || rgData.live ? b.rel : parentOf(b.rel);
   if (target === rgData.rel) return;
@@ -1911,14 +1961,33 @@ function ring3Menu(b, e) {
   openMenu(e.clientX, e.clientY, absPath(b.other || b.center || b.node.dir ? b.rel : parentOf(b.rel)));
 }
 
-for (const [id, on] of [['#ring-2d', false], ['#ring-3d', true]]) {
-  $(id).addEventListener('click', () => {
-    if (rg3d === on) return;
-    rg3d = on;
-    saveView({ ring3d: on });
+/** Switch the rings to 3D (`on`) or 2D, morphing from one to the other. */
+async function ringsTo(on) {
+  if (rg3d === on || rgMorph) return;
+  if (on) {
+    rg3d = true;
+    saveView({ ring3d: rg3d });
+    if (!reduceMotion()) { rgMorph = 'rise'; rg3Host.style.opacity = '0'; rg3Host.hidden = false; }
     drawRings();
-  });
+    return;
+  }
+  if (ring3d && !rg3Host.hidden && !reduceMotion()) {
+    rgMorph = 'busy';
+    rgTip.hidden = true;
+    await ring3d.sink(16);
+  }
+  rg3d = false;
+  saveView({ ring3d: rg3d });
+  try {
+    drawRings();
+    if (rgMorph) await crossfade(rg3Host, rgCanvas, false);
+  } finally {
+    rgMorph = null;
+    showRingStyle();
+  }
 }
+$('#ring-2d').addEventListener('click', () => ringsTo(false));
+$('#ring-3d').addEventListener('click', () => ringsTo(true));
 rg3Height.addEventListener('change', () => {
   saveView({ ringHeight: rg3Height.value });
   drawRings3d();
@@ -1991,7 +2060,12 @@ function cityLayout(data, rel) {
     }
     return Math.min(CITY.maxH * 1.6, Math.max(0.4, Math.sqrt(w * d) * 0.75)); // about a cube
   };
-  boxes.push({ x: 0, z: 0, w: 100, d: 100, y: 0, h: CITY.slab, hsl: cityColor(210, 0, dark, 'platform'), node: data, rel, base: true });
+  // The ground has the 2D treemap's shape, so that one can turn into the other.
+  const stage = ctHost.parentElement;
+  const sw = stage.clientWidth - 16, sh = stage.clientHeight - 16;
+  const D = sw > 0 && sh > 0 ? Math.min(250, Math.max(40, (100 * sh) / sw)) : 100;
+  const z0 = 50 - D / 2;
+  boxes.push({ x: 0, z: z0, w: 100, d: D, y: 0, h: CITY.slab, hsl: cityColor(210, 0, dark, 'platform'), node: data, rel, base: true });
 
   const level = (node, nrel, x, z, w, d, y, depth, hue) => {
     if (!node.size || w <= 0 || d <= 0) return;
@@ -2017,7 +2091,7 @@ function cityLayout(data, rel) {
       }
     });
   };
-  level(data, rel, CITY.pad * 1.5, CITY.pad * 1.5, 100 - 3 * CITY.pad, 100 - 3 * CITY.pad, CITY.slab, 1, 0);
+  level(data, rel, CITY.pad * 1.5, z0 + CITY.pad * 1.5, 100 - 3 * CITY.pad, D - 3 * CITY.pad, CITY.slab, 1, 0);
   return boxes;
 }
 
@@ -2031,19 +2105,25 @@ async function drawCity() {
   }
   const want = ctData;
   const view = city || (await loadCity());
-  if (!view || want !== ctData || activeTab !== 'treemap' || !tm3d) return;
+  if (!view) { tmMorph = endRise(tmMorph, ctHost, canvas); return; }
+  if (want !== ctData || activeTab !== 'treemap' || !tm3d) return;
   const { data, rel } = ctData;
   if (!data.dir || !data.size) {
     view.show([], null);
     cityMessage(!data.dir ? `${data.name}  ${fmtSize(data.size)}` : 'This folder is empty.');
+    tmMorph = endRise(tmMorph, ctHost, canvas);
     return;
   }
   cityMessage('');
   view.show(cityLayout(data, rel), `${rootName}|${rel}`);
+  if (tmMorph === 'rise') {
+    tmMorph = 'busy';
+    riseIn(view, ctHost, canvas, 8).finally(() => { tmMorph = null; });
+  }
 }
 
 function cityHover(b, e) {
-  if (!b || ctFlying) { ctTip.hidden = true; return; }
+  if (!b || ctFlying || tmMorph) { ctTip.hidden = true; return; }
   ctTip.textContent = '';
   const total = ctData ? ctData.data.size : 0;
   const n = b.node;
@@ -2056,7 +2136,7 @@ function cityHover(b, e) {
 
 /** Fly into a clicked folder, then show it: as the live focus during a scan, else as the selection. */
 async function cityPick(b) {
-  if (b.base || b.other || !ctData || ctFlying) return;
+  if (b.base || b.other || !ctData || ctFlying || tmMorph) return;
   const target = b.node.dir || ctData.live ? b.rel : parentOf(b.rel);
   if (target === ctData.rel) return;
   ctTip.hidden = true;
@@ -2086,18 +2166,40 @@ function showTreemapStyle() {
   $('#tm-2d').setAttribute('aria-pressed', !tm3d);
   $('#tm-3d').setAttribute('aria-pressed', tm3d);
   $('#tm3d-tools').hidden = !tm3d;
+  if (tm3d) $('#tip').hidden = true; else ctTip.hidden = true;
+  if (tmMorph) return; // the morph shows and hides the charts
   canvas.hidden = tm3d;
   ctHost.hidden = !tm3d;
-  if (tm3d) $('#tip').hidden = true; else ctTip.hidden = true;
 }
-for (const [id, on] of [['#tm-2d', false], ['#tm-3d', true]]) {
-  $(id).addEventListener('click', () => {
-    if (tm3d === on) return;
-    tm3d = on;
-    saveView({ tm3d: on });
-    if (liveData) drawTreemap(); else refreshDetail(); // previous results need the data for the other style
-  });
+
+/** Switch the treemap to 3D (`on`) or 2D, morphing from one to the other. */
+async function treemapTo(on) {
+  if (tm3d === on || tmMorph) return;
+  if (on) {
+    tm3d = true;
+    saveView({ tm3d });
+    // Show the 3D view, still see-through over the 2D chart, so it has a size to lay out in.
+    if (!reduceMotion()) { tmMorph = 'rise'; ctHost.style.opacity = '0'; ctHost.hidden = false; }
+    if (liveData) drawTreemap(); else refreshDetail(); // previous results need the data for 3D
+    return;
+  }
+  if (city && !ctHost.hidden && !reduceMotion()) {
+    tmMorph = 'busy';
+    ctTip.hidden = true;
+    await city.sink(8);
+  }
+  tm3d = false;
+  saveView({ tm3d });
+  try {
+    await (liveData ? drawTreemap() : refreshDetail());
+    if (tmMorph) await crossfade(ctHost, canvas, false);
+  } finally {
+    tmMorph = null;
+    showTreemapStyle();
+  }
 }
+$('#tm-2d').addEventListener('click', () => treemapTo(false));
+$('#tm-3d').addEventListener('click', () => treemapTo(true));
 $('#city-top').addEventListener('click', () => city && city.top());
 
 // ---------- scatter ----------

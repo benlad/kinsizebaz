@@ -201,23 +201,32 @@ export function createCity(host, { onHover, onPick, onMenu }) {
   let raf = 0;
   let tween = null;
   const colors = []; // each box's own colour, to undo the hover highlight
+  // How far the items stand up: 1 as laid out, 0 flat on the ground (to morph from and to 2D).
+  let lift = 1;
+  let lifting = null; // { from, to, t0, ms, done } while it changes
+  function applyLift() {
+    const k = Math.max(lift, 0.002); // never quite 0: flat faces would have no direction to light
+    if (mesh) mesh.scale.y = k;
+    if (sectors) sectors.mesh.scale.y = k;
+  }
   const tmp = new Color();
   const m4 = new Matrix4();
 
   // ---- camera ----
   // What the camera frames: the ground's corners and the top corners of the tallest boxes.
   let fitPoints = [];
+  let groundPoints = []; // the corners of the ground
   let fitCenter = new Vector3(0, 4, 0);
   const probe = new PerspectiveCamera(FOV, 1, 0.5, 4000);
   const pt = new Vector3();
 
-  /** Put the probe camera at `dist` from `target` along `dir`; the bounds of `fitPoints` on its screen. */
-  function probeAt(dir, target, dist) {
+  /** Put the probe camera at `dist` from `target` along `dir`; the bounds of `pts` on its screen. */
+  function probeAt(dir, target, dist, pts = fitPoints) {
     probe.position.copy(dir).multiplyScalar(dist).add(target);
     probe.lookAt(target);
     probe.updateMatrixWorld();
     const b = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, behind: false };
-    for (const p of fitPoints) {
+    for (const p of pts) {
       pt.copy(p).project(probe);
       if (pt.z > 1) b.behind = true;
       b.x0 = Math.min(b.x0, pt.x); b.x1 = Math.max(b.x1, pt.x);
@@ -226,17 +235,20 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     return b;
   }
 
-  /** The view from direction `dir` that frames the city: centred, as close as it fits. */
-  function framed(dir, start) {
+  /**
+   * The view from direction `dir` that frames the city (or `pts`): centred, as close as it fits
+   * within `mx` of the width and `my` of the height.
+   */
+  function framed(dir, start, pts = fitPoints, mx = MARGIN, my = MARGIN) {
     // Nothing to frame yet: any view will do (the bounds below would be infinite and give NaN,
     // which the controls keep as their last position and then never see the camera move).
-    if (!fitPoints.length) return { target: start.clone(), position: dir.clone().multiplyScalar(200).add(start) };
+    if (!pts.length) return { target: start.clone(), position: dir.clone().multiplyScalar(200).add(start) };
     probe.aspect = camera.aspect;
     probe.updateProjectionMatrix();
     const target = start.clone();
     const fits = (dist) => {
-      const b = probeAt(dir, target, dist);
-      return !b.behind && Math.max(-b.x0, b.x1, -b.y0, b.y1) <= MARGIN;
+      const b = probeAt(dir, target, dist, pts);
+      return !b.behind && Math.max(-b.x0, b.x1) <= mx && Math.max(-b.y0, b.y1) <= my;
     };
     let dist = 200;
     for (let pass = 0; pass < 3; pass++) {
@@ -244,7 +256,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
       for (let i = 0; i < 28; i++) { const mid = (lo + hi) / 2; if (fits(mid)) hi = mid; else lo = mid; }
       dist = hi;
       // Move the target so the city sits in the middle of the screen, then fit again.
-      const b = probeAt(dir, target, dist);
+      const b = probeAt(dir, target, dist, pts);
       const hh = dist * Math.tan((FOV * Math.PI) / 360), hw = hh * probe.aspect;
       const right = new Vector3().setFromMatrixColumn(probe.matrixWorld, 0);
       const up = new Vector3().setFromMatrixColumn(probe.matrixWorld, 1);
@@ -253,7 +265,11 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     return { target, position: dir.clone().multiplyScalar(dist).add(target) };
   }
   const homeView = () => framed(VIEW_DIR, fitCenter);
-  const topView = () => framed(new Vector3(0, 1, 0.0001).normalize(), new Vector3(fitCenter.x, 0, fitCenter.z));
+  const DOWN = new Vector3(0, 1, 0.0001).normalize(); // looking straight down, the far side up
+  const topView = () => framed(DOWN, new Vector3(fitCenter.x, 0, fitCenter.z));
+  /** Straight down at the ground, which fills the canvas but `pad` pixels each side: as the 2D chart. */
+  const flatView = (pad) => framed(DOWN, new Vector3(fitCenter.x, 0, fitCenter.z), groundPoints,
+    Math.max(0.1, 1 - (2 * pad) / Math.max(1, W)), Math.max(0.1, 1 - (2 * pad) / Math.max(1, H)));
 
   /** The points to frame for boxes `list` (ground coordinates 0–100). */
   function setFit(list) {
@@ -264,7 +280,8 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     }
     const tall = list.slice().sort((a, b) => b.y + b.h - (a.y + a.h)).slice(0, FIT_BOXES);
     fitPoints = [];
-    for (const [x, z] of [[x0, z0], [x1, z0], [x0, z1], [x1, z1]]) fitPoints.push(new Vector3(x, 0, z));
+    groundPoints = [[x0, z0], [x1, z0], [x0, z1], [x1, z1]].map(([x, z]) => new Vector3(x, 0, z));
+    fitPoints = [...groundPoints];
     for (const b of tall) for (const p of cornersOf(b)) fitPoints.push(new Vector3(...p));
     fitCenter = new Vector3((x0 + x1) / 2, 0, (z0 + z1) / 2);
   }
@@ -277,13 +294,35 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     dirty = true;
   }
 
+  /** Where `pos` is around `target`: distance r, angle from straight up phi, compass angle theta. */
+  function orbitOf(pos, target) {
+    const x = pos.x - target.x, y = pos.y - target.y, z = pos.z - target.z;
+    const r = Math.max(1e-6, Math.hypot(x, y, z));
+    return { r, phi: Math.acos(Math.min(1, Math.max(-1, y / r))), theta: Math.atan2(x, z) };
+  }
+
+  /** Read the canvas size now, if it changed: the observer tells too, but only after the next layout. */
+  function measureNow() {
+    if (host.clientWidth !== W || host.clientHeight !== H) resize();
+  }
+
+  /** Change the lift smoothly; resolves when done. */
+  function setLift(to, ms) {
+    if (lifting) lifting.done();
+    return new Promise((resolve) => {
+      lifting = { from: lift, to, t0: performance.now(), ms, done: resolve };
+      kick();
+    });
+  }
+
   /** Move the camera to `v` smoothly; resolves when it gets there. */
   function moveTo(v, ms = FLY_MS) {
     if (tween) tween.done();
     return new Promise((resolve) => {
+      const t0v = controls.target.clone();
       tween = {
         t0: performance.now(), ms,
-        p0: camera.position.clone(), t0v: controls.target.clone(), p1: v.position, t1v: v.target,
+        t0v, t1v: v.target, s0: orbitOf(camera.position, t0v), s1: orbitOf(v.position, v.target), p1: v.position,
         done: resolve,
       };
       kick();
@@ -325,19 +364,46 @@ export function createCity(host, { onHover, onPick, onMenu }) {
 
   function frame(now) {
     raf = 0;
-    if (!W || !H) return; // the tab is hidden: stop until shown again
+    if (!W || !H) {
+      // The tab is hidden: stop until shown again, but end any animation now, so nobody waits for it.
+      if (lifting) { lift = lifting.to; applyLift(); const done = lifting.done; lifting = null; done(); }
+      if (tween) {
+        camera.position.copy(tween.p1);
+        controls.target.copy(tween.t1v);
+        const done = tween.done;
+        tween = null;
+        done();
+      }
+      return;
+    }
     if (moved) hoverAt(moved);
     if (tween) {
       const t = Math.min(1, (now - tween.t0) / tween.ms);
       const k = ease(t);
-      camera.position.lerpVectors(tween.p0, tween.p1, k);
+      // Around the target, not in a straight line: the camera turns to face the way it will end
+      // up facing as it goes, rather than swinging round at the end (as when looking straight down).
       controls.target.lerpVectors(tween.t0v, tween.t1v, k);
+      const { s0, s1 } = tween;
+      let dt = s1.theta - s0.theta;
+      dt -= TAU * Math.round(dt / TAU); // the short way round
+      const r = s0.r * (s1.r / s0.r) ** k; // zooming at an even pace
+      const phi = s0.phi + (s1.phi - s0.phi) * k;
+      const theta = s0.theta + dt * k;
+      camera.position.set(Math.sin(phi) * Math.sin(theta), Math.cos(phi), Math.sin(phi) * Math.cos(theta))
+        .multiplyScalar(r).add(controls.target);
       dirty = true;
       if (t === 1) { const done = tween.done; tween = null; done(); }
     }
+    if (lifting) {
+      const t = Math.min(1, (now - lifting.t0) / lifting.ms);
+      lift = lifting.from + (lifting.to - lifting.from) * ease(t);
+      applyLift();
+      dirty = true;
+      if (t === 1) { const done = lifting.done; lifting = null; done(); }
+    }
     if (controls.update()) dirty = true; // still easing to a stop after a drag
     if (DEBUG) stats.ticks++;
-    const busy = dirty || !!tween;
+    const busy = dirty || !!tween || !!lifting;
     if (dirty) {
       dirty = false;
       const t0 = DEBUG ? performance.now() : 0;
@@ -366,7 +432,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
   // size while moving would make the browser lay out the page for every label, every frame.
   const v3 = new Vector3();
   const toScreen = (x, y, z) => {
-    v3.set(x, y, z).project(camera);
+    v3.set(x, y * lift, z).project(camera);
     return { x: (v3.x + 1) * W / 2, y: (1 - v3.y) * H / 2, behind: v3.z > 1 };
   };
   let labelled = []; // { box, el, w (natural width), h, shown, maxW }
@@ -506,6 +572,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
      * same y, h, hsl, label, prio}. The camera stays put while `newKey` stays the same.
      */
     show(list, newKey) {
+      measureNow(); // just shown: frame the view for the size it has now
       stats.shows++;
       boxes = list;
       const boxIdx = [], sectorIdx = [];
@@ -541,6 +608,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
         scene.add(sectors.mesh);
         for (const i of sectorIdx) paint(i, colors[i]);
       }
+      applyLift();
       setFit(list);
       makeLabels(list);
       hovered = -1;
@@ -557,6 +625,25 @@ export function createCity(host, { onHover, onPick, onMenu }) {
       return moveTo({ target, position: target.clone().add(dir.multiplyScalar(dist)) });
     },
     home() { return moveTo(homeView()); },
+    /** Lie flat, seen straight down, framed like the 2D chart (`pad` pixels from each edge). */
+    flat(pad = 8) {
+      measureNow();
+      lifting = null;
+      lift = 0;
+      applyLift();
+      setView(flatView(pad));
+      dirty = true;
+      kick();
+    },
+    /** Stand up from flat while the camera turns to the starting view; resolves when done. */
+    rise(ms = 1100) {
+      return Promise.all([setLift(1, ms), moveTo(homeView(), ms)]);
+    },
+    /** Lie down flat while the camera turns to look straight down, as `flat`; resolves when done. */
+    sink(pad = 8, ms = 900) {
+      measureNow();
+      return Promise.all([setLift(0, ms), moveTo(flatView(pad), ms)]);
+    },
     top() { return moveTo(topView()); },
     redraw() { dirty = true; kick(); },
     /** The browser draws without the graphics card: moving the view may be slow. */
