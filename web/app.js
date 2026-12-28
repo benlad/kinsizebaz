@@ -232,6 +232,7 @@ let loadedId = null;
 let serverInstance = null; // changes when the server restarts
 let pollTimer = null;
 let activeTab = 'treemap';
+let tm3d = loadView().tm3d === true; // the treemap in 3D (city.js)
 let detailToken = 0;
 
 // Live view while a scan runs: folder totals so far, drawn from /api/live.
@@ -257,7 +258,7 @@ const prevSame = () => livePrev() && prevSameRoot();
 const isLiveTab = (tab = activeTab) => {
   if (tab === 'strata') return relDepth(liveFocus) < LIVE_DEPTH || !prevSame();
   if (tab === 'scatter') return !prevSame();
-  return tab in TAB_NAMES || tab === 'treemap' || tab === 'rings' || tab === 'city';
+  return tab in TAB_NAMES || tab === 'treemap' || tab === 'rings';
 };
 let liveDetailKey = null; // what renderLiveDetail last drew: tab and folder
 let liveDetailAt = 0; // when (ms)
@@ -285,7 +286,6 @@ const TAB_NAMES = { strata: 'Strata', scatter: 'Scatter', changes: 'Changes', hi
 const LIVE_NOTES = {
   treemap: () => 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
   rings: () => 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
-  city: () => 'folder totals so far, growing as the scan runs. Files appear when it finishes.',
   strata: () => (relDepth(liveFocus) < LIVE_DEPTH
     ? 'file ages of what has been scanned so far, growing as the scan runs.'
     : 'file ages of what has been scanned so far. Subfolders show separately when the scan finishes.'),
@@ -628,7 +628,6 @@ function renderLive() {
   ctData = tmData;
   if (activeTab === 'treemap') drawTreemap();
   if (activeTab === 'rings') drawRings();
-  if (activeTab === 'city') drawCity();
   $('.tree-pane').classList.remove('with-change');
   renderViewNote();
   if (usePrev) {
@@ -1120,7 +1119,7 @@ for (const btn of document.querySelectorAll('.tabs button')) {
     activeTab = btn.dataset.tab;
     saveView({ tab: activeTab });
     for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b === btn));
-    for (const t of ['treemap', 'rings', 'city', 'strata', 'scatter', 'changes', 'history', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
+    for (const t of ['treemap', 'rings', 'strata', 'scatter', 'changes', 'history', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
     refreshDetail();
   });
 }
@@ -1255,6 +1254,12 @@ async function renderDetail() {
       if (token !== detailToken) return;
       renderCrumbs(data, rel);
       showStrata(data, rel);
+    } else if (activeTab === 'treemap' && tm3d) {
+      const data = await api(nodeUrl(rel, `&depth=${CITY_LEVELS}&limit=300&min_frac=0.0003`));
+      if (token !== detailToken) return;
+      renderCrumbs(data, rel);
+      ctData = { data, rel };
+      drawTreemap();
     } else if (activeTab === 'treemap') {
       const data = await api(nodeUrl(rel, '&depth=3&limit=300&min_frac=0.0005'));
       if (token !== detailToken) return;
@@ -1267,12 +1272,6 @@ async function renderDetail() {
       renderCrumbs(data, rel);
       rgData = { data, rel };
       drawRings();
-    } else if (activeTab === 'city') {
-      const data = await api(nodeUrl(rel, `&depth=${CITY_LEVELS}&limit=300&min_frac=0.0003`));
-      if (token !== detailToken) return;
-      renderCrumbs(data, rel);
-      ctData = { data, rel };
-      drawCity();
     } else if (activeTab === 'scatter') {
       const [info, data] = await Promise.all([
         api(nodeUrl(rel, '&depth=0')),
@@ -1437,6 +1436,8 @@ function drawLevel(ctx, node, rel, x, y, w, h, depth, hue, dark) {
 }
 
 function drawTreemap() {
+  showTreemapStyle();
+  if (tm3d) { drawCity(); return; }
   const wrap = canvas.parentElement;
   const W = wrap.clientWidth - 16;
   const H = wrap.clientHeight - 16;
@@ -1534,7 +1535,7 @@ canvas.addEventListener('click', (e) => {
   if (target !== selected) { tip.hidden = true; select(target); }
 });
 
-new ResizeObserver(() => requestAnimationFrame(drawTreemap)).observe(canvas.parentElement);
+new ResizeObserver(() => requestAnimationFrame(() => { if (!tm3d) drawTreemap(); })).observe(canvas.parentElement);
 
 // ---------- rings ----------
 // A sunburst: the folder in the centre, each ring one level deeper, each segment's angle its
@@ -2021,7 +2022,7 @@ function cityLayout(data, rel) {
 }
 
 async function drawCity() {
-  if (activeTab !== 'city') return; // Three.js is only loaded for the tab
+  if (activeTab !== 'treemap' || !tm3d) return; // Three.js is only loaded for the 3D treemap
   ctTip.hidden = true;
   if (!ctData) {
     if (city) city.show([], null);
@@ -2030,7 +2031,7 @@ async function drawCity() {
   }
   const want = ctData;
   const view = city || (await loadCity());
-  if (!view || want !== ctData || activeTab !== 'city') return;
+  if (!view || want !== ctData || activeTab !== 'treemap' || !tm3d) return;
   const { data, rel } = ctData;
   if (!data.dir || !data.size) {
     view.show([], null);
@@ -2079,6 +2080,24 @@ ctHeight.addEventListener('change', () => {
   drawCity();
 });
 $('#city-home').addEventListener('click', () => city && city.home());
+
+/** Show the 2D or the 3D treemap, as chosen. */
+function showTreemapStyle() {
+  $('#tm-2d').setAttribute('aria-pressed', !tm3d);
+  $('#tm-3d').setAttribute('aria-pressed', tm3d);
+  $('#tm3d-tools').hidden = !tm3d;
+  canvas.hidden = tm3d;
+  ctHost.hidden = !tm3d;
+  if (tm3d) $('#tip').hidden = true; else ctTip.hidden = true;
+}
+for (const [id, on] of [['#tm-2d', false], ['#tm-3d', true]]) {
+  $(id).addEventListener('click', () => {
+    if (tm3d === on) return;
+    tm3d = on;
+    saveView({ tm3d: on });
+    if (liveData) drawTreemap(); else refreshDetail(); // previous results need the data for the other style
+  });
+}
 $('#city-top').addEventListener('click', () => city && city.top());
 
 // ---------- scatter ----------
@@ -3876,7 +3895,8 @@ ctx.addEventListener('keydown', (e) => {
       dl.append(o);
     }
     pathInput.value = config.last_scanned || config.roots[0] || '';
-    const tab = loadView().tab;
+    let tab = loadView().tab;
+    if (tab === 'city') { tab = 'treemap'; tm3d = true; saveView({ tab, tm3d }); } // the City tab became the 3D treemap
     const tabBtn = tab && document.querySelector(`.tabs button[data-tab="${tab}"]`);
     if (tabBtn) tabBtn.click();
     const s = await api('/api/status');
