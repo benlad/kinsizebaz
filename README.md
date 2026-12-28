@@ -18,7 +18,9 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
 - Strata view: folders as hills (width = size), file age as layers, from recently used at the
   surface to untouched for years deep down. Hover to drill a core sample, click to dig in, and use
   "Hide files not used in…" and "Hide files used in the last…" to see how much space old (or
-  recent) files take. Age is the later of
+  recent) files take. Switch it to 3D to see each folder as a column on the ground, as big across
+  as it is on disk, its layers stacked from oldest at the bottom to recently used at the top.
+  Age is the later of
   access and change time, so it is only as fresh as the mount's `atime` setting allows.
 - Scatter view: a folder's subfolders and files as bubbles, placed by when they were last used
   (across) and how many files they hold or their average file size (up), sized by disk space.

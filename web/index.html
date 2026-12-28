@@ -115,6 +115,17 @@
         </div>
       </div>
       <div id="tab-strata" class="tab strata-wrap" hidden>
+        <div class="view-bar">
+          <div class="seg" role="group" aria-label="Strata style">
+            <button id="st-2d" type="button" aria-pressed="true">2D</button>
+            <button id="st-3d" type="button" aria-pressed="false">3D</button>
+          </div>
+          <span id="st3d-tools" class="view3d-tools" hidden>
+            <button id="st-home" type="button" class="city-btn" title="Back to the starting view">Reset view</button>
+            <button id="st-side" type="button" class="city-btn" title="Look from the side, like the 2D chart">Side on</button>
+            <button id="st-top" type="button" class="city-btn" title="Look straight down">Top down</button>
+          </span>
+        </div>
         <div class="strata-bar">
           <span class="hide-ctl">
             <label for="erode">Hide files not used in</label>
@@ -130,6 +141,7 @@
         </div>
         <div class="strata-stage">
           <canvas id="strata" aria-label="Strata: folders as hills, file age as layers"></canvas>
+          <div id="strata3d" class="view3d city-stage" hidden aria-label="Strata in 3D: each folder a column on the ground as big as the folder, file age as its layers. Drag to turn, right-drag to move, scroll to zoom, click to dig in"></div>
           <div id="strata-msg" class="empty" hidden></div>
           <div id="core" class="core" hidden></div>
         </div>

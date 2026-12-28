@@ -272,6 +272,11 @@ export function createCity(host, { onHover, onPick, onMenu }) {
   const flatView = (pad) => framed(DOWN, new Vector3(fitCenter.x, 0, fitCenter.z), groundPoints,
     Math.max(0.1, 1 - (2 * pad) / Math.max(1, W)), Math.max(0.1, 1 - (2 * pad) / Math.max(1, H)));
 
+  const SIDE = new Vector3(0, 0.12, 1).normalize(); // from the front, a little above the ground
+  /** From the front, near the ground, fitting the canvas but `pad` pixels each side: as a 2D side view. */
+  const sideView = (pad) => framed(SIDE, fitCenter, fitPoints,
+    Math.max(0.1, 1 - (2 * pad) / Math.max(1, W)), Math.max(0.1, 1 - (2 * pad) / Math.max(1, H)));
+
   /** The points to frame for boxes `list` (ground coordinates 0–100). */
   function setFit(list) {
     if (!list.length) return;
@@ -670,7 +675,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
       dirty = true;
       kick();
     },
-    /** Stand up from flat while the camera turns to the starting view; resolves when done. */
+    /** Stand up (from flat) while the camera turns to the starting view; resolves when done. */
     rise(ms = 1100) {
       return Promise.all([setLift(1, ms), moveTo(homeView(), ms)]);
     },
@@ -678,6 +683,21 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     sink(pad = 8, ms = 900) {
       measureNow();
       return Promise.all([setLift(0, ms), moveTo(flatView(pad), ms)]);
+    },
+    /** Stand up (at once), seen from the front near the ground, as `sideView`. */
+    side(pad = 8) {
+      measureNow();
+      lifting = null;
+      lift = 1;
+      applyLift();
+      setView(sideView(pad));
+      dirty = true;
+      kick();
+    },
+    /** Turn the camera to the front, near the ground, as `side`; resolves when done. */
+    toSide(pad = 8, ms = 900) {
+      measureNow();
+      return moveTo(sideView(pad), ms);
     },
     top() { return moveTo(topView()); },
     redraw() { dirty = true; kick(); },

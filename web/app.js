@@ -3166,6 +3166,8 @@ function smoothLine(ctx, pts) {
 }
 
 function drawStrata() {
+  showStrataStyle();
+  if (st3d) { stCols = []; drawStrata3d(); return; }
   const stage = stCanvas.parentElement;
   const W = stage.clientWidth - 16;
   const H = stage.clientHeight;
@@ -3305,6 +3307,12 @@ function drawCore(ctx, base) {
   const depth = base - stMouse.y;
   let hit = -1;
   for (let i = 0; i < NL; i++) if (depth <= c.bounds[i] && depth > c.bounds[i + 1]) hit = i;
+  fillCore(c, hit);
+  placeCore(stMouse.x, stMouse.y);
+}
+
+/** The core sample of column `c`, layer `hit` (-1 for none) picked out, in the box beside the pointer. */
+function fillCore(c, hit) {
   core.textContent = '';
   const other = c.name.endsWith('(other)') ? ' — its files and smaller folders' : '';
   core.append(el('div', 'core-title', c.group ? c.name : absPath(c.rel) + other));
@@ -3326,11 +3334,15 @@ function drawCore(ctx, base) {
   core.append(table);
   if (!c.group && !c.file) core.append(el('div', 'hint', 'Click to dig into this folder'));
   core.hidden = false;
+}
+
+/** Put the core sample beside the pointer at `x`, `y` (from the stage's top left). */
+function placeCore(x, y) {
   const stage = stCanvas.parentElement.getBoundingClientRect();
-  let left = stMouse.x + 22;
-  if (left + core.offsetWidth > stage.width - 4) left = stMouse.x - core.offsetWidth - 14;
+  let left = x + 22;
+  if (left + core.offsetWidth > stage.width - 4) left = x - core.offsetWidth - 14;
   core.style.left = `${Math.max(4, left)}px`;
-  core.style.top = `${Math.max(4, Math.min(stMouse.y - 20, stage.height - core.offsetHeight - 4))}px`;
+  core.style.top = `${Math.max(4, Math.min(y - 20, stage.height - core.offsetHeight - 4))}px`;
 }
 
 stCanvas.addEventListener('mousemove', (e) => {
@@ -3372,6 +3384,183 @@ function onHideChange(which) {
 erodeInput.addEventListener('input', () => onHideChange('old'));
 recentInput.addEventListener('input', () => onHideChange('recent'));
 new ResizeObserver(() => requestAnimationFrame(drawStrata)).observe(stCanvas.parentElement);
+
+// ---------- strata in 3D ----------
+// Each folder a column on the ground, as big across as it is on disk (a treemap), its files' age
+// as layers: used recently at the top, untouched for years at the bottom. The 2D chart is this
+// seen from the side, so the switch turns the camera between the two.
+const st3Host = $('#strata3d');
+let st3d = loadView().strata3d === true;
+let stMorph = null; // as tmMorph, for the strata
+let strata3d = null; // from city.js, once loaded
+let strata3dLoad = null;
+let st3Flying = false;
+const ST3 = { maxH: 30, slab: 0.8, pad: 1.2, gap: 0.8, colGap: 0.25 };
+
+/** '#rrggbb' as [hue 0–360, saturation 0–1, lightness 0–1], as city.js takes colours. */
+function hexHsl(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  if (!d) return [0, 0, l];
+  let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h *= 60;
+  if (h < 0) h += 360;
+  return [h, d / (1 - Math.abs(2 * l - 1)), l];
+}
+
+function loadStrata3d() {
+  if (!strata3dLoad) {
+    strata3dLoad = import('/city.js')
+      .then((m) => (strata3d = m.createCity(st3Host, { onHover: strata3Hover, onPick: strata3Pick, onMenu: strata3Menu })))
+      .catch((e) => {
+        console.error(e);
+        strata3dLoad = null;
+        st3d = false; // back to the flat chart, which always works
+        stMorph = null;
+        st3Host.style.opacity = '';
+        drawStrata();
+        return null;
+      });
+  }
+  return strata3dLoad;
+}
+
+/** Boxes for city.js: the hills' columns on a treemap ground, each a stack of its age layers. */
+function strata3Layout() {
+  const dark = isDark();
+  const colors = ramp().map(hexHsl);
+  const groups = strataLayout(100);
+  const maxCol = Math.max(1, ...groups.flatMap((g) => g.cols.map((c) => c.size)));
+  // The ground has the stage's shape, as the 3D treemap's.
+  const stage = st3Host.parentElement;
+  const sw = stage.clientWidth - 16, sh = stage.clientHeight - 16;
+  const D = sw > 0 && sh > 0 ? Math.min(250, Math.max(40, (100 * sh) / sw)) : 100;
+  const z0 = 50 - D / 2;
+  const boxes = [{ x: 0, z: z0, w: 100, d: D, y: 0, h: ST3.slab, hsl: cityColor(210, 0, dark, 'platform'), base: true }];
+  // Squarified ground tiles {it, x, z, w, d} for `list`, biggest first, each shrunk by `gap`.
+  const tiles = (list, x, z, w, d, gap) => squarify(
+    list.filter((it) => it.size > 0).map((it) => ({ it, value: it.size })).sort((a, b) => b.value - a.value), x, z, w, d,
+  ).map((r) => {
+    const g = Math.min(gap, r.w * 0.2, r.h * 0.2);
+    return { it: r.item.it, x: r.x + g / 2, z: r.y + g / 2, w: r.w - g, d: r.h - g };
+  });
+  for (const ga of tiles(groups, ST3.pad, z0 + ST3.pad, 100 - 2 * ST3.pad, D - 2 * ST3.pad, ST3.gap)) {
+    const g = ga.it;
+    let top = null; // the highest layer of the group's tallest column, for its name
+    for (const r of tiles(g.cols, ga.x, ga.z, ga.w, ga.d, g.cols.length > 1 ? ST3.colGap : 0)) {
+      const c = r.it;
+      if (r.w < 0.05 || r.d < 0.05) continue;
+      const h = Math.max(0.8, ST3.maxH * Math.sqrt(c.size / maxCol));
+      let y = ST3.slab;
+      let last = null;
+      for (let i = NL - 1; i >= 0; i--) { // oldest at the bottom
+        if (isHidden(i) || !c.layers.bytes[i]) continue;
+        const t = (c.layers.bytes[i] / c.size) * h;
+        if (t < 0.02) continue;
+        last = { x: r.x, z: r.z, w: r.w, d: r.d, y, h: t, hsl: colors[i].slice(), col: c, layer: i };
+        boxes.push(last);
+        y += t;
+      }
+      if (last && (!top || last.y + last.h > top.y + top.h)) top = last;
+    }
+    if (top) { top.label = g.name; top.prio = g.size; }
+  }
+  return boxes;
+}
+
+async function drawStrata3d() {
+  if (activeTab !== 'strata' || !st3d) return; // Three.js is only loaded for the 3D view
+  core.hidden = true; // what it shows may have changed; hovering again brings it back
+  const want = stData;
+  const view = strata3d || (await loadStrata3d());
+  if (!view) { stMorph = endRise(stMorph, st3Host, stCanvas); return; }
+  if (want !== stData || activeTab !== 'strata' || !st3d) return;
+  if (!stData) {
+    view.show([], null);
+    stMorph = endRise(stMorph, st3Host, stCanvas);
+    return;
+  }
+  view.show(strata3Layout(), `${rootName}|${stData.rel}`);
+  if (stMorph === 'rise') {
+    stMorph = 'busy';
+    standUp(view).finally(() => { stMorph = null; });
+  }
+}
+
+/** From the 2D chart to the 3D view: seen from the side like the 2D chart, it fades in over it, then the camera rises. */
+async function standUp(view) {
+  view.side(8);
+  await crossfade(st3Host, stCanvas, true);
+  await view.rise();
+}
+
+function strata3Hover(b, e) {
+  if (!b || b.base || st3Flying || stMorph) { core.hidden = true; return; }
+  fillCore(b.col, b.layer);
+  const r = stCanvas.parentElement.getBoundingClientRect();
+  placeCore(e.clientX - r.left, e.clientY - r.top);
+}
+
+/** Fly to a clicked folder's column, then dig into it. */
+async function strata3Pick(b) {
+  if (b.base || st3Flying || stMorph) return;
+  const c = b.col;
+  if (c.group || c.file || c.rel === (liveData ? (isLiveTab() ? liveFocus : prevFocus) : selected)) return;
+  core.hidden = true;
+  st3Flying = true;
+  try { await strata3d.flyTo(b); } finally { st3Flying = false; }
+  select(c.rel);
+}
+
+function strata3Menu(b, e) {
+  if (b.base || b.col.file || !rootName) return;
+  core.hidden = true;
+  openMenu(e.clientX, e.clientY, absPath(b.col.rel));
+}
+
+/** Show the 2D or the 3D strata, as chosen. */
+function showStrataStyle() {
+  $('#st-2d').setAttribute('aria-pressed', !st3d);
+  $('#st-3d').setAttribute('aria-pressed', st3d);
+  $('#st3d-tools').hidden = !st3d;
+  if (stMorph) return; // the morph shows and hides the charts
+  stCanvas.hidden = st3d;
+  st3Host.hidden = !st3d;
+}
+
+/** Switch the strata to 3D (`on`) or 2D, turning the camera from the side view to above or back. */
+async function strataTo(on) {
+  if (st3d === on || stMorph) return;
+  stMouse = null;
+  core.hidden = true;
+  if (on) {
+    st3d = true;
+    saveView({ strata3d: st3d });
+    // Show the 3D view, still see-through over the 2D chart, so it has a size to lay out in.
+    if (!reduceMotion()) { stMorph = 'rise'; st3Host.style.opacity = '0'; st3Host.hidden = false; }
+    drawStrata();
+    return;
+  }
+  if (strata3d && !st3Host.hidden && !reduceMotion()) {
+    stMorph = 'busy';
+    await strata3d.toSide(8);
+  }
+  st3d = false;
+  saveView({ strata3d: st3d });
+  try {
+    drawStrata();
+    if (stMorph) await crossfade(st3Host, stCanvas, false);
+  } finally {
+    stMorph = null;
+    showStrataStyle();
+  }
+}
+$('#st-2d').addEventListener('click', () => strataTo(false));
+$('#st-3d').addEventListener('click', () => strataTo(true));
+$('#st-home').addEventListener('click', () => strata3d && strata3d.home());
+$('#st-side').addEventListener('click', () => strata3d && strata3d.toSide(8));
+$('#st-top').addEventListener('click', () => strata3d && strata3d.top());
 
 // ---------- theme ----------
 // Auto follows the system setting; Light and Dark override it. Remembered with the view.
