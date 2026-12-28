@@ -3712,7 +3712,7 @@ async function openSettings({ path, section = 'settings-sched' } = {}) {
     $('#title-input').disabled = true;
     $('#title-err').textContent = `Could not load the title: ${config.message}`;
     threadsSaved = null;
-    $('#threads-input').disabled = true;
+    $('#threads-fields').disabled = true;
     $('#threads-err').textContent = `Could not load the scan settings: ${config.message}`;
   } else {
     fillThreads(config);
@@ -3749,32 +3749,48 @@ async function openSettings({ path, section = 'settings-sched' } = {}) {
 }
 
 /** The Scanning section from /api/config. */
+/** The Scanning section from /api/config: the saved setting ("", "16" or "4x") as the radio buttons. */
 function fillThreads(config) {
   threadsConfig = config;
-  $('#threads-input').value = config.scan_threads || '';
-  $('#threads-input').placeholder = `${config.scan_threads_default}`;
-  $('#threads-input').disabled = config.scan_threads_locked;
+  const cores = config.cores === 1 ? '1 core' : `${config.cores} cores`;
+  $('#threads-auto').textContent = `(4 per core, 16 to 64: ${config.scan_threads_default} threads here)`;
+  for (const e of document.querySelectorAll('.threads-cores')) e.textContent = cores;
+  const t = config.scan_threads || '';
+  const per = t.match(/^([\d.]+)x$/);
+  // The other field keeps a sensible starting value, for switching to it.
+  $('#threads-n').value = !t || per ? config.scan_threads_count : t;
+  $('#threads-x').value = per ? per[1] : 4;
+  setThreadsKind(!t ? 'auto' : per ? 'core' : 'fixed');
+  $('#threads-fields').disabled = config.scan_threads_locked;
   $('#threads-locked').hidden = !config.scan_threads_locked;
-  $('#threads-cores').textContent = config.cores === 1 ? '1 core' : `${config.cores} cores`;
-  threadsSaved = config.scan_threads_locked ? null : $('#threads-input').value.trim();
-  showThreadsCount();
+  threadsSaved = config.scan_threads_locked ? null : threadsValue();
 }
 
-/** What the threads field comes to on this server, as it is typed. */
-function showThreadsCount() {
+const threadsKind = () => document.querySelector('input[name="threads-kind"]:checked')?.value || 'auto';
+function setThreadsKind(v) {
+  document.querySelector(`input[name="threads-kind"][value="${v}"]`).checked = true;
+  showThreadsTotal();
+}
+
+/** The setting as saved: "" for automatic, "16", or "4x". */
+function threadsValue() {
+  const kind = threadsKind();
+  if (kind === 'fixed') return $('#threads-n').value.trim();
+  if (kind === 'core') return `${$('#threads-x').value.trim()}x`;
+  return '';
+}
+
+/** What so many per core comes to on this server, as it is typed. */
+function showThreadsTotal() {
   const c = threadsConfig;
   if (!c) return;
-  const t = $('#threads-input').value.trim().toLowerCase();
-  let n = null;
-  if (!t) n = c.scan_threads_default;
-  else {
-    const per = t.match(/^(\d+(?:\.\d+)?)\s*(?:x|×|per core)$/);
-    if (per && +per[1] > 0) n = Math.min(256, Math.max(1, Math.round(c.cores * +per[1])));
-    else if (/^\d+$/.test(t) && +t >= 1 && +t <= 256) n = +t;
-  }
-  $('#threads-count').textContent = n == null ? '' : `= ${n} thread${n === 1 ? '' : 's'}${t ? '' : ' (default)'}`;
+  const x = Number($('#threads-x').value);
+  const n = x > 0 ? Math.min(256, Math.max(1, Math.round(c.cores * x))) : null;
+  $('#threads-total').textContent = n == null ? '?' : `${n} thread${n === 1 ? '' : 's'}`;
 }
-$('#threads-input').addEventListener('input', showThreadsCount);
+$('#threads-n').addEventListener('input', () => setThreadsKind('fixed'));
+$('#threads-x').addEventListener('input', () => setThreadsKind('core'));
+for (const r of document.querySelectorAll('input[name="threads-kind"]')) r.addEventListener('change', showThreadsTotal);
 
 /** The schedule section as sent to PUT /api/schedule. */
 function scheduleBody() {
@@ -3843,7 +3859,7 @@ $('#settings-save').addEventListener('click', async () => {
       $('#hist-err').textContent = e.message;
     }
   }
-  const threads = $('#threads-input').value.trim();
+  const threads = threadsValue();
   if (threadsSaved !== null && threads !== threadsSaved) {
     try {
       fillThreads(await api('/api/scan-threads', {

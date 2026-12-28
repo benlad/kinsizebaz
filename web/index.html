@@ -279,15 +279,20 @@
       <section id="settings-scan" class="settings-section" role="tabpanel" aria-labelledby="threads-title" hidden>
         <h3 id="threads-title">Scanning</h3>
         <p id="threads-locked" class="note" hidden>This is set with <code>KSB_SCAN_THREADS</code> or <code>--scan-threads</code> when the server starts, so it can't be changed here.</p>
-        <label class="opt">Threads
-          <input id="threads-input" autocomplete="off" spellcheck="false" aria-describedby="threads-help">
-          <span id="threads-count" class="muted"></span></label>
+        <p class="threads-intro">Threads: how many folders and files are read at once.</p>
+        <fieldset id="threads-fields" aria-describedby="threads-help">
+          <label class="opt"><input type="radio" name="threads-kind" value="auto"> Automatic
+            <span id="threads-auto" class="muted"></span></label>
+          <label class="opt"><input type="radio" name="threads-kind" value="fixed">
+            <input id="threads-n" type="number" min="1" max="256" step="1" aria-label="Threads"> threads</label>
+          <label class="opt"><input type="radio" name="threads-kind" value="core">
+            <input id="threads-x" type="number" min="0.25" max="256" step="0.25" aria-label="Threads per core">
+            threads per core × <span class="threads-cores"></span> = <strong id="threads-total"></strong></label>
+        </fieldset>
         <div id="threads-help" class="muted note">
-          How many folders and files are read at once. A number, such as <code>16</code>, or so many
-          per core, such as <code>4x</code>. Disks answer faster with many requests waiting, so more
-          threads than cores usually scans faster, most of all on spinning disks and RAID. Leave it
-          empty for the default: 4 per core, at least 16 and at most 64.
-          This server has <span id="threads-cores"></span>. Used from the next scan.
+          Disks answer faster with many requests waiting, so more threads than cores usually scans
+          faster, most of all on spinning disks and RAID. Automatic is 4 per core, at least 16 and at
+          most 64. Per core suits a setting shared by servers of different sizes. Used from the next scan.
         </div>
         <div id="threads-err" class="err" role="alert"></div>
       </section>
