@@ -11,6 +11,7 @@ const FOV = 45;
 const MARGIN = 0.9; // the starting view keeps the city within this much of the canvas (1 = edge to edge)
 const FIT_BOXES = 400; // the starting view frames the tallest this many boxes (and the ground)
 const VIEW_DIR = new Vector3(0.42, 0.78, 0.98).normalize(); // the starting view: from the front right, above
+const FRONT_DIR = new Vector3(0.32, 0.5, 1).normalize(); // for shapes (the strata): more from the front, to see the cut
 const MAX_LABELS = 60; // shown at once
 const LABEL_POOL = 160; // boxes that can have a label: the biggest
 const LABEL_MAX_W = 220;
@@ -22,13 +23,17 @@ const SECTOR_STEP = Math.PI / 90; // curved faces get a facet every 2°
 
 // Items are boxes {x, z, w, d} on the 100 × 100 ground, or ring sectors {sector: true, a0, a1, r1, r2}
 // around its middle (angles clockwise from the far side, 12 o'clock seen from above), both with a
-// base y and height h. The helpers below give world coordinates: the ground's middle is at 0.
+// base y and height h; or shapes {tris: [x, y, z, ...] (triangles), bound: {x, z, w, d, y, h},
+// peak: [x, y, z] (where its label goes), across: [[p, q], ...] (lines across it)}, in ground
+// coordinates. The helpers below give world coordinates: the ground's middle is at 0.
+const world = ([x, y, z]) => [x - 50, y, z - 50];
 
 /** A point of a ring at radius `r` and angle `a`. */
 const polar = (r, a, y) => [r * Math.sin(a), y, -r * Math.cos(a)];
 
 /** The middle of an item's top. */
 function topOf(b) {
+  if (b.tris) return world(b.peak);
   if (!b.sector) return [b.x + b.w / 2 - 50, b.y + b.h, b.z + b.d / 2 - 50];
   if (b.r1 <= 0 && b.a1 - b.a0 >= TAU - 1e-6) return [0, b.y + b.h, 0]; // a whole disc
   return polar((b.r1 + b.r2) / 2, (b.a0 + b.a1) / 2, b.y + b.h);
@@ -36,12 +41,14 @@ function topOf(b) {
 
 /** How big an item is across, in world units. */
 function sizeOf(b) {
+  if (b.tris) return Math.max(b.bound.w, b.bound.d, b.bound.h);
   if (!b.sector) return Math.max(b.w, b.d);
   return Math.min(2 * b.r2, Math.max(b.r2 - b.r1, ((b.a1 - b.a0) * (b.r1 + b.r2)) / 2));
 }
 
 /** Pairs of points across an item's top: how wide it looks on screen is the widest of them. */
 function acrossOf(b) {
+  if (b.tris) return b.across.map(([p, q]) => [world(p), world(q)]);
   const y = b.y + b.h;
   if (!b.sector) {
     const x = b.x - 50, z = b.z - 50;
@@ -55,6 +62,7 @@ function acrossOf(b) {
 
 /** Corner points of an item's top (or bottom, at `y`), for framing the view. */
 function cornersOf(b, y = b.y + b.h) {
+  if (b.tris) return cornersOf(b.bound, y);
   if (!b.sector) {
     const x = b.x - 50, z = b.z - 50;
     return [[x, y, z], [x + b.w, y, z], [x, y, z + b.d], [x + b.w, y, z + b.d]];
@@ -70,7 +78,7 @@ function cornersOf(b, y = b.y + b.h) {
 }
 
 /**
- * One geometry for all ring sectors in `list` (at `idx`): flat-shaded triangles, with which
+ * One geometry for all ring sectors and shapes in `list` (at `idx`): flat-shaded triangles, with which
  * item each triangle belongs to and where each item's vertices are, for picking and highlighting.
  */
 function sectorGeometry(list, idx) {
@@ -82,6 +90,14 @@ function sectorGeometry(list, idx) {
   for (const i of idx) {
     const b = list[i];
     const first = pos.length / 3;
+    if (b.tris) {
+      const t = b.tris;
+      for (let k = 0; k + 8 < t.length; k += 9) {
+        tri(i, [t[k] - 50, t[k + 1], t[k + 2] - 50], [t[k + 3] - 50, t[k + 4], t[k + 5] - 50], [t[k + 6] - 50, t[k + 7], t[k + 8] - 50]);
+      }
+      verts.set(i, [first, pos.length / 3 - first]);
+      continue;
+    }
     const y0 = b.y, y1 = b.y + b.h;
     const whole = b.a1 - b.a0 >= TAU - 1e-6;
     const n = Math.max(1, Math.ceil((b.a1 - b.a0) / SECTOR_STEP));
@@ -188,7 +204,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
   const geometry = new BoxGeometry(1, 1, 1);
   geometry.translate(0, 0.5, 0);
   const material = new MeshLambertMaterial();
-  // Ring sectors: built for each list. Both sides drawn, so the winding of the faces doesn't matter.
+  // Ring sectors and shapes: built for each list. Both sides drawn, so the winding of the faces doesn't matter.
   const sectorMaterial = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide });
   let sectors = null; // { mesh, owner, verts }
   let instanceOf = new Int32Array(0); // item -> instance in `mesh`, or -1 for a sector
@@ -272,10 +288,16 @@ export function createCity(host, { onHover, onPick, onMenu }) {
   const flatView = (pad) => framed(DOWN, new Vector3(fitCenter.x, 0, fitCenter.z), groundPoints,
     Math.max(0.1, 1 - (2 * pad) / Math.max(1, W)), Math.max(0.1, 1 - (2 * pad) / Math.max(1, H)));
 
-  const SIDE = new Vector3(0, 0.12, 1).normalize(); // from the front, a little above the ground
-  /** From the front, near the ground, fitting the canvas but `pad` pixels each side: as a 2D side view. */
-  const sideView = (pad) => framed(SIDE, fitCenter, fitPoints,
-    Math.max(0.1, 1 - (2 * pad) / Math.max(1, W)), Math.max(0.1, 1 - (2 * pad) / Math.max(1, H)));
+  const LEVEL = 0.045; // how far above level the side view looks (the controls keep it above 0.04)
+  /**
+   * From the front, all but level, as a 2D side view: the ground point `at` [x, y, z] in the
+   * middle of the canvas, `scale` pixels to a unit where it is.
+   */
+  function sideView({ at, scale }) {
+    const target = new Vector3(...world(at));
+    const dist = H / Math.max(1e-6, scale) / (2 * Math.tan((FOV * Math.PI) / 360));
+    return { target, position: new Vector3(0, Math.sin(LEVEL), Math.cos(LEVEL)).multiplyScalar(dist).add(target) };
+  }
 
   /** The points to frame for boxes `list` (ground coordinates 0–100). */
   function setFit(list) {
@@ -292,7 +314,7 @@ export function createCity(host, { onHover, onPick, onMenu }) {
     fitPoints = [...groundPoints];
     for (const b of tall) for (const p of cornersOf(b)) fitPoints.push(new Vector3(...p));
     fitCenter = new Vector3((x0 + x1) / 2, 0, (z0 + z1) / 2);
-    homeDir = list.some((b) => b.sector) ? lowSide(list) : VIEW_DIR;
+    homeDir = list.some((b) => b.sector) ? lowSide(list) : list.some((b) => b.tris) ? FRONT_DIR : VIEW_DIR;
   }
 
   /**
@@ -609,14 +631,15 @@ export function createCity(host, { onHover, onPick, onMenu }) {
      * Draw `list`: boxes {x, z, w, d (ground, 0–100), y (base), h, hsl: [h 0–360, s 0–1, l 0–1],
      * label?: text, prio?: label priority}, or ring sectors {sector: true, a0, a1 (radians,
      * clockwise from 12 o'clock), r1, r2 (from the middle; 50 reaches the ground's edge), and the
-     * same y, h, hsl, label, prio}. The camera stays put while `newKey` stays the same.
+     * same y, h, hsl, label, prio}, or shapes {tris, bound, peak, across (see above), and the same
+     * y, h, hsl, label, prio}. The camera stays put while `newKey` stays the same.
      */
     show(list, newKey) {
       measureNow(); // just shown: frame the view for the size it has now
       stats.shows++;
       boxes = list;
       const boxIdx = [], sectorIdx = [];
-      list.forEach((b, i) => (b.sector ? sectorIdx : boxIdx).push(i));
+      list.forEach((b, i) => (b.sector || b.tris ? sectorIdx : boxIdx).push(i));
       instanceOf = new Int32Array(list.length).fill(-1);
       itemOf = Int32Array.from(boxIdx);
       if (!mesh || mesh.instanceMatrix.count < boxIdx.length) {
@@ -684,20 +707,20 @@ export function createCity(host, { onHover, onPick, onMenu }) {
       measureNow();
       return Promise.all([setLift(0, ms), moveTo(flatView(pad), ms)]);
     },
-    /** Stand up (at once), seen from the front near the ground, as `sideView`. */
-    side(pad = 8) {
+    /** Stand up (at once), seen from the front as a 2D side view: `spec` as `sideView` takes it. */
+    side(spec) {
       measureNow();
       lifting = null;
       lift = 1;
       applyLift();
-      setView(sideView(pad));
+      setView(sideView(spec));
       dirty = true;
       kick();
     },
-    /** Turn the camera to the front, near the ground, as `side`; resolves when done. */
-    toSide(pad = 8, ms = 900) {
+    /** Turn the camera to the front, as `side`; resolves when done. */
+    toSide(spec, ms = 900) {
       measureNow();
-      return moveTo(sideView(pad), ms);
+      return moveTo(sideView(spec), ms);
     },
     top() { return moveTo(topView()); },
     redraw() { dirty = true; kick(); },

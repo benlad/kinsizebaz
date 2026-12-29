@@ -3055,7 +3055,6 @@ const anyHidden = () => erodeK > 0 || recentK > 0;
 
 const ramp = () => (isDark() ? RAMP_DARK : RAMP_LIGHT);
 const sum = (a) => a.reduce((t, x) => t + x, 0);
-const keptBytes = (layers) => sum(layers.bytes.filter((_, i) => !isHidden(i)));
 /** Largest in the middle, smaller ones alternating outwards: reads as a ridge. */
 function centerOut(arr) {
   const out = [];
@@ -3155,6 +3154,69 @@ function strataLayout(W) {
   return groups;
 }
 
+/**
+ * Each column's height (taller for bigger folders) and its layer boundaries `bounds`, from the
+ * surface (0) down to the ground (NL), with the hidden layers taken out so the hill sinks.
+ */
+function columnHeights(groups, plotH, minH) {
+  const maxCol = Math.max(1, ...groups.flatMap((g) => g.cols.map((c) => c.size)));
+  for (const g of groups) {
+    for (const c of g.cols) {
+      // Height grows with size too (sqrt, so small folders stay visible as low mounds, not needles).
+      c.h = Math.max(minH, plotH * Math.sqrt(c.size / maxCol));
+      // Layer boundaries from the bottom (oldest) up; each layer's share of the column is its share of the bytes.
+      let y = 0;
+      c.bounds = new Array(NL + 1).fill(0);
+      for (let i = NL - 1; i >= 0; i--) {
+        const t = isHidden(i) || !c.size ? 0 : (c.layers.bytes[i] / c.size) * c.h;
+        c.bounds[i + 1] = y; // bottom of layer i
+        y += t;
+      }
+      c.bounds[0] = y; // surface
+    }
+  }
+}
+
+/** The points [x, height] the outline of layer boundary `k` of hill `g` goes through; `edge`: its shoulders' widest. */
+function hillPoints(g, k, edge) {
+  const pts = [[g.x0, 0]];
+  g.cols.forEach((c, i) => {
+    const cw = c.x1 - c.x0;
+    if (i === 0) pts.push([c.x0 + Math.min(cw * 0.3, edge), c.bounds[k]]);
+    pts.push([(c.x0 + c.x1) / 2, c.bounds[k]]);
+    if (i === g.cols.length - 1) pts.push([c.x1 - Math.min(cw * 0.3, edge), c.bounds[k]]);
+  });
+  pts.push([g.x1, 0]);
+  return pts;
+}
+
+/** The smooth line `smoothLine` draws through `pts`, as a polyline. */
+function smoothPoints(pts, steps = 8) {
+  const out = [pts[0]];
+  let cur = pts[0];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const c = pts[i];
+    const end = [(c[0] + pts[i + 1][0]) / 2, (c[1] + pts[i + 1][1]) / 2];
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps, u = 1 - t;
+      out.push([u * u * cur[0] + 2 * u * t * c[0] + t * t * end[0], u * u * cur[1] + 2 * u * t * c[1] + t * t * end[1]]);
+    }
+    cur = end;
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+/** The height of polyline `line` (x rising) at `x`. */
+function heightAt(line, x) {
+  let lo = 0, hi = line.length - 1;
+  if (x <= line[0][0]) return line[0][1];
+  if (x >= line[hi][0]) return line[hi][1];
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (line[m][0] <= x) lo = m; else hi = m; }
+  const [x0, y0] = line[lo], [x1, y1] = line[hi];
+  return x1 > x0 ? y0 + ((y1 - y0) * (x - x0)) / (x1 - x0) : Math.max(y0, y1);
+}
+
 /** A closed smooth hill outline through `pts` (x, y) — quadratic curves through midpoints. */
 function smoothLine(ctx, pts) {
   ctx.lineTo(pts[0][0], pts[0][1]);
@@ -3188,45 +3250,14 @@ function drawStrata() {
   const muted = dark ? '#8b93a1' : '#6b7380';
   const top = 34, base = H - 18, plotH = Math.max(20, base - top);
   const groups = strataLayout(W);
-  const maxCol = Math.max(1, ...groups.flatMap((g) => g.cols.map((c) => c.size)));
-
-  // Column heights: bigger folders rise higher; each layer's share of a column is its share of the bytes.
-  for (const g of groups) {
-    for (const c of g.cols) {
-      // Height grows with size too (sqrt, so small folders stay visible as low mounds, not needles).
-      c.h = Math.max(3, plotH * Math.sqrt(c.size / maxCol));
-      const kept = c.size > 0 ? keptBytes(c.layers) / c.size : 0;
-      // Layer boundaries from the bottom (oldest) up; eroded layers removed, so the hill sinks.
-      let y = 0;
-      c.bounds = new Array(NL + 1).fill(0);
-      for (let i = NL - 1; i >= 0; i--) {
-        const gone = isHidden(i);
-        const t = gone || !c.size ? 0 : (c.layers.bytes[i] / c.size) * c.h;
-        c.bounds[i + 1] = y; // bottom of layer i
-        y += t;
-      }
-      c.bounds[0] = y; // surface
-      c.keptH = c.h * kept;
-      stCols.push(c);
-    }
-  }
+  columnHeights(groups, plotH, 3);
+  for (const g of groups) stCols.push(...g.cols);
 
   // Each hill: layers as smooth bands, tapering to the ground at the hill's edges.
   for (const g of groups) {
     const w = g.x1 - g.x0;
     if (w < 0.5) continue;
-    const pointsFor = (k) => {
-      const pts = [[g.x0, base]];
-      g.cols.forEach((c, i) => {
-        const y = base - c.bounds[k];
-        const cw = c.x1 - c.x0;
-        if (i === 0) pts.push([c.x0 + Math.min(cw * 0.3, 10), y]);
-        pts.push([(c.x0 + c.x1) / 2, y]);
-        if (i === g.cols.length - 1) pts.push([c.x1 - Math.min(cw * 0.3, 10), y]);
-      });
-      pts.push([g.x1, base]);
-      return pts;
-    };
+    const pointsFor = (k) => hillPoints(g, k, 10).map(([x, h]) => [x, base - h]);
     for (let i = NL - 1; i >= 0; i--) {
       if (isHidden(i)) continue;
       const upper = pointsFor(i); // top of layer i
@@ -3386,16 +3417,17 @@ recentInput.addEventListener('input', () => onHideChange('recent'));
 new ResizeObserver(() => requestAnimationFrame(drawStrata)).observe(stCanvas.parentElement);
 
 // ---------- strata in 3D ----------
-// Each folder a column on the ground, as big across as it is on disk (a treemap), its files' age
-// as layers: used recently at the top, untouched for years at the bottom. The 2D chart is this
-// seen from the side, so the switch turns the camera between the two.
+// The 2D hills as a landscape, cut open at the front like a geologist's block diagram: each hill a
+// mound, highest at the cut and falling away to the back, its age layers showing on the cut face
+// and the youngest layer left on top. Seen from the front, the cut face is the 2D chart: the
+// switch turns the camera between the two.
 const st3Host = $('#strata3d');
 let st3d = loadView().strata3d === true;
 let stMorph = null; // as tmMorph, for the strata
 let strata3d = null; // from city.js, once loaded
 let strata3dLoad = null;
 let st3Flying = false;
-const ST3 = { maxH: 30, slab: 0.8, pad: 1.2, gap: 0.8, colGap: 0.25 };
+const ST3 = { zSteps: 14, xStep: 0.4, ground: 0.6 };
 
 /** '#rrggbb' as [hue 0–360, saturation 0–1, lightness 0–1], as city.js takes colours. */
 function hexHsl(hex) {
@@ -3426,48 +3458,95 @@ function loadStrata3d() {
   return strata3dLoad;
 }
 
-/** Boxes for city.js: the hills' columns on a treemap ground, each a stack of its age layers. */
+/** How the 2D chart lies on the stage: pixels per unit, and the 3D ground point at the stage's middle. */
+function strataScale() {
+  const stage = st3Host.parentElement;
+  const W = Math.max(1, stage.clientWidth - 16), H = Math.max(1, stage.clientHeight);
+  const base = H - 18, plotH = Math.max(20, base - 34);
+  const scale = W / 100; // the 2D chart's width is 100 units
+  return { scale, plotH: plotH / scale, W, at: [(stage.clientWidth / 2 - 8) / scale, (base - H / 2) / scale, 0] };
+}
+
+/**
+ * Shapes for city.js: for each column and layer, its band on the cut face, and for each column
+ * the top of its youngest layer, sloping away to the back. The cut is at the ground's front edge.
+ */
 function strata3Layout() {
   const dark = isDark();
   const colors = ramp().map(hexHsl);
-  const groups = strataLayout(100);
-  const maxCol = Math.max(1, ...groups.flatMap((g) => g.cols.map((c) => c.size)));
-  // The ground has the stage's shape, as the 3D treemap's.
-  const stage = st3Host.parentElement;
-  const sw = stage.clientWidth - 16, sh = stage.clientHeight - 16;
-  const D = sw > 0 && sh > 0 ? Math.min(250, Math.max(40, (100 * sh) / sw)) : 100;
-  const z0 = 50 - D / 2;
-  const boxes = [{ x: 0, z: z0, w: 100, d: D, y: 0, h: ST3.slab, hsl: cityColor(210, 0, dark, 'platform'), base: true }];
-  // Squarified ground tiles {it, x, z, w, d} for `list`, biggest first, each shrunk by `gap`.
-  const tiles = (list, x, z, w, d, gap) => squarify(
-    list.filter((it) => it.size > 0).map((it) => ({ it, value: it.size })).sort((a, b) => b.value - a.value), x, z, w, d,
-  ).map((r) => {
-    const g = Math.min(gap, r.w * 0.2, r.h * 0.2);
-    return { it: r.item.it, x: r.x + g / 2, z: r.y + g / 2, w: r.w - g, d: r.h - g };
+  const sc = strataScale();
+  const groups = strataLayout(sc.W).map((g) => {
+    g.x0 /= sc.scale; g.x1 /= sc.scale;
+    for (const c of g.cols) { c.x0 /= sc.scale; c.x1 /= sc.scale; }
+    return g;
   });
-  for (const ga of tiles(groups, ST3.pad, z0 + ST3.pad, 100 - 2 * ST3.pad, D - 2 * ST3.pad, ST3.gap)) {
-    const g = ga.it;
-    let top = null; // the highest layer of the group's tallest column, for its name
-    for (const r of tiles(g.cols, ga.x, ga.z, ga.w, ga.d, g.cols.length > 1 ? ST3.colGap : 0)) {
-      const c = r.it;
-      if (r.w < 0.05 || r.d < 0.05) continue;
-      const h = Math.max(0.8, ST3.maxH * Math.sqrt(c.size / maxCol));
-      let y = ST3.slab;
-      let last = null;
-      for (let i = NL - 1; i >= 0; i--) { // oldest at the bottom
-        if (isHidden(i) || !c.layers.bytes[i]) continue;
-        const t = (c.layers.bytes[i] / c.size) * h;
-        if (t < 0.02) continue;
-        last = { x: r.x, z: r.z, w: r.w, d: r.d, y, h: t, hsl: colors[i].slice(), col: c, layer: i };
-        boxes.push(last);
-        y += t;
+  columnHeights(groups, sc.plotH, 0.5);
+  // Each hill reaches back about as far as it is wide, so it looks round.
+  const depthOf = (g) => Math.min(60, Math.max(2, (g.x1 - g.x0) * 0.6));
+  const D = Math.max(10, ...groups.map(depthOf)) + 4;
+  const front = 50 + D / 2; // the cut, and the ground's front edge
+  sc.at[2] = front;
+  const items = [{ x: 0, z: front - D, w: 100, d: D, y: -ST3.ground, h: ST3.ground, hsl: cityColor(210, 0, dark, 'platform'), base: true }];
+  const fall = (t) => Math.cos((t * Math.PI) / 2); // how high, going back from the cut (1) to the far end (0)
+  for (const g of groups) {
+    if (g.x1 - g.x0 < 0.05) continue;
+    const depth = depthOf(g);
+    const lines = [];
+    for (let k = 0; k <= NL; k++) lines.push(smoothPoints(hillPoints(g, k, 1.8)));
+    let top = null; // the hilltop: { it (the item under the name), top (its height), x }
+    for (const c of g.cols) {
+      const n = Math.min(60, Math.max(2, Math.ceil((c.x1 - c.x0) / ST3.xStep)));
+      const xs = [];
+      for (let j = 0; j <= n; j++) xs.push(c.x0 + ((c.x1 - c.x0) * j) / n);
+      const hs = xs.map((x) => lines.map((line) => heightAt(line, x))); // [sample][boundary]
+      const peak = Math.max(...hs.map((h) => h[0]));
+      if (peak < 0.01) continue; // all of it hidden
+      const mid = (c.x0 + c.x1) / 2;
+      const make = (layer) => ({
+        tris: [], y: 0, h: peak, hsl: colors[layer].slice(), col: c, layer,
+        bound: { x: c.x0, z: front - depth, w: c.x1 - c.x0, d: depth, y: 0, h: peak },
+        peak: [mid, c.bounds[layer], front], across: [[[c.x0, c.bounds[layer], front], [c.x1, c.bounds[layer], front]]],
+      });
+      // The bands on the cut face.
+      const byLayer = new Map();
+      for (let k = 0; k < NL; k++) {
+        if (isHidden(k)) continue;
+        const it = make(k);
+        for (let j = 0; j < n; j++) {
+          const a0 = hs[j][k + 1], a1 = hs[j + 1][k + 1], b0 = hs[j][k], b1 = hs[j + 1][k];
+          if (b0 - a0 < 1e-3 && b1 - a1 < 1e-3) continue;
+          it.tris.push(xs[j], a0, front, xs[j + 1], a1, front, xs[j + 1], b1, front);
+          it.tris.push(xs[j], a0, front, xs[j + 1], b1, front, xs[j], b0, front);
+        }
+        if (it.tris.length) byLayer.set(k, it);
       }
-      if (last && (!top || last.y + last.h > top.y + top.h)) top = last;
+      // The top, in the colour of the youngest layer still there, falling away to the back.
+      let youngest = -1;
+      for (let k = 0; k < NL && youngest < 0; k++) if (!isHidden(k) && c.layers.bytes[k] && c.bounds[k] - c.bounds[k + 1] > 1e-3) youngest = k;
+      if (youngest < 0) continue;
+      const it = byLayer.get(youngest) || make(youngest);
+      byLayer.set(youngest, it);
+      const zs = [];
+      for (let m = 0; m <= ST3.zSteps; m++) zs.push([front - (depth * m) / ST3.zSteps, fall(m / ST3.zSteps)]);
+      for (let j = 0; j < n; j++) {
+        for (let m = 0; m < ST3.zSteps; m++) {
+          const [z0, f0] = zs[m], [z1, f1] = zs[m + 1];
+          const h0 = hs[j][0], h1 = hs[j + 1][0];
+          it.tris.push(xs[j], h0 * f0, z0, xs[j + 1], h1 * f0, z0, xs[j + 1], h1 * f1, z1);
+          it.tris.push(xs[j], h0 * f0, z0, xs[j + 1], h1 * f1, z1, xs[j], h0 * f1, z1);
+        }
+      }
+      items.push(...byLayer.values());
+      if (!top || peak > top.top) top = { it, top: peak, x: xs[hs.findIndex((h) => h[0] === peak)] };
     }
-    if (top) { top.label = g.name; top.prio = g.size; }
+    if (top) { // the name over the hilltop
+      Object.assign(top.it, { label: g.name, prio: g.size, peak: [top.x, top.top, front], across: [[[g.x0, 0, front], [g.x1, 0, front]]] });
+    }
   }
-  return boxes;
+  strata3Side = { at: sc.at, scale: sc.scale };
+  return items;
 }
+let strata3Side = null; // the side view that matches the 2D chart, from the last layout
 
 async function drawStrata3d() {
   if (activeTab !== 'strata' || !st3d) return; // Three.js is only loaded for the 3D view
@@ -3490,7 +3569,7 @@ async function drawStrata3d() {
 
 /** From the 2D chart to the 3D view: seen from the side like the 2D chart, it fades in over it, then the camera rises. */
 async function standUp(view) {
-  view.side(8);
+  view.side(strata3Side);
   await crossfade(st3Host, stCanvas, true);
   await view.rise();
 }
@@ -3544,7 +3623,7 @@ async function strataTo(on) {
   }
   if (strata3d && !st3Host.hidden && !reduceMotion()) {
     stMorph = 'busy';
-    await strata3d.toSide(8);
+    await strata3d.toSide(strata3Side);
   }
   st3d = false;
   saveView({ strata3d: st3d });
@@ -3559,7 +3638,7 @@ async function strataTo(on) {
 $('#st-2d').addEventListener('click', () => strataTo(false));
 $('#st-3d').addEventListener('click', () => strataTo(true));
 $('#st-home').addEventListener('click', () => strata3d && strata3d.home());
-$('#st-side').addEventListener('click', () => strata3d && strata3d.toSide(8));
+$('#st-side').addEventListener('click', () => strata3d && strata3Side && strata3d.toSide(strata3Side));
 $('#st-top').addEventListener('click', () => strata3d && strata3d.top());
 
 // ---------- theme ----------
