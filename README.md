@@ -41,13 +41,13 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
   largest subfolders.
 - A single self-contained binary: the UI is compiled in.
 
-![The ring chart turning from 2D into 3D and back](docs/screenshots/rings-morph.gif)
+![The treemap rising from 2D into 3D, folders as platforms with what they hold standing on them, and back](docs/screenshots/treemap-3d.gif)
+
+![The ring chart turning from 2D into 3D and back](docs/screenshots/rings-3d.gif)
 
 ![Folder tree and treemap](docs/screenshots/treemap.png)
 
 ![Ring chart: the folder in the centre, each ring one level deeper](docs/screenshots/rings.png)
-
-![Treemap in 3D: folders as raised platforms, with what they hold standing on them](docs/screenshots/treemap-3d.png)
 
 ![Strata view: file age as layers](docs/screenshots/strata.png)
 
