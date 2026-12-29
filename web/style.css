@@ -133,6 +133,10 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .icon.folder { color: #e0a63a; }
 .icon.file { color: var(--muted); }
 .icon.drive { color: var(--accent); }
+/* Marked items (on the Marked tab): a ribbon in the icon's corner. */
+.icon { overflow: visible; }
+.icon .mark-badge { display: none; fill: var(--accent); stroke: var(--panel); stroke-width: 1.4; paint-order: stroke; }
+.row.marked .icon .mark-badge { display: inline; }
 .warn { color: var(--warn); }
 .more .label { color: var(--muted); font-style: italic; }
 
@@ -155,9 +159,10 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .crumbs .sep { color: var(--muted); }
 .crumbs .cur { font-weight: 600; padding: 1px 3px; }
 .crumbs .total { margin-left: auto; color: var(--muted); }
-.tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+/* The tabs scroll on their own when the pane is too narrow for them, rather than the whole pane. */
+.tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: thin; flex: none; }
 .tabs button {
-  border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 12px; color: var(--muted);
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 10px; color: var(--muted);
 }
 .tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .tab { flex: 1; min-height: 0; overflow: auto; }
@@ -548,3 +553,21 @@ table.changes .path .rest { font-style: italic; }
 #city-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 2; }
 #city-msg[hidden] { display: none; }
 .city-debug { position: absolute; left: 8px; bottom: 8px; z-index: 3; margin: 0; padding: 6px 8px; font: 11px/1.4 ui-monospace, monospace; background: rgba(0,0,0,.65); color: #fff; border-radius: 6px; pointer-events: none; white-space: pre; }
+
+/* Marked tab */
+.tab-count:not(:empty) { margin-left: 5px; font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; }
+.marked-bar { flex: none; padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 13px; display: flex; flex-direction: column; gap: 8px; }
+.marked-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+/* Label, then its two buttons, in columns: the buttons of both rows line up. */
+.marked-actions { display: grid; grid-template-columns: max-content max-content max-content; gap: 6px 8px; align-items: center; justify-items: start; }
+.marked-actions .muted { margin-right: 4px; }
+.marked-bar button:disabled { opacity: 0.5; cursor: default; }
+.marked-note { padding: 10px 14px; color: var(--muted); max-width: 70ch; }
+table.marked td.path .muted { font-size: 12px; }
+table.marked td .tag { margin-left: 6px; }
+table.marked .unmark { border: 0; background: none; color: var(--muted); padding: 2px 6px; border-radius: 5px; }
+table.marked .unmark:hover, table.marked .unmark:focus-visible { color: var(--text); background: var(--hover); }
+table.marked tr.inside td { color: var(--muted); }
+.ctx hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+table.marked td.path { white-space: normal; overflow-wrap: anywhere; width: 100%; }
+table.marked td .tag { display: inline-block; white-space: nowrap; overflow-wrap: normal; }

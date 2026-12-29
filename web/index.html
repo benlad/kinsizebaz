@@ -63,6 +63,7 @@
         <button role="tab" data-tab="ext" aria-selected="false">File types</button>
         <button role="tab" data-tab="changes" aria-selected="false">Changes</button>
         <button role="tab" data-tab="history" aria-selected="false">History</button>
+        <button role="tab" data-tab="marked" aria-selected="false" title="Files and folders you marked: right-click one in any view to mark it">Marked<span id="marked-count" class="tab-count"></span></button>
       </div>
       <div id="view-note" class="view-note" role="status" hidden></div>
       <div id="tab-treemap" class="tab view-tab">
@@ -201,6 +202,23 @@
         <div id="hist-legend" class="hist-legend"></div>
       </div>
       <div id="tab-ext" class="tab" hidden><table id="ext-table" class="list"></table></div>
+      <div id="tab-marked" class="tab hist-wrap" hidden>
+        <div class="marked-bar">
+          <div class="marked-top">
+            <span id="marked-sum" class="marked-sum"></span>
+            <button id="marked-clear" type="button" class="city-btn icon-btn" title="Empty the list (nothing is deleted)"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><span>Unmark all</span></button>
+          </div>
+          <div class="marked-actions">
+            <span class="muted">CSV</span>
+            <button id="marked-csv-copy" type="button" class="city-btn icon-btn"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H3A1.5 1.5 0 0 0 1.5 3v6A1.5 1.5 0 0 0 3 10.5h.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg><span>Copy to clipboard</span></button>
+            <button id="marked-csv-dl" type="button" class="city-btn icon-btn"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M2.5 12.5v1h11v-1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Download</span></button>
+            <span class="muted">Removal script</span>
+            <button id="marked-sh-copy" type="button" class="city-btn icon-btn" title="A bash script that deletes the marked files and folders, after a warning and a confirmation"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H3A1.5 1.5 0 0 0 1.5 3v6A1.5 1.5 0 0 0 3 10.5h.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg><span>Copy to clipboard</span></button>
+            <button id="marked-sh-dl" type="button" class="city-btn icon-btn" title="A bash script that deletes the marked files and folders, after a warning and a confirmation"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M2.5 12.5v1h11v-1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Download</span></button>
+          </div>
+        </div>
+        <div id="marked-body" class="changes-body"></div>
+      </div>
       <div id="tab-top" class="tab" hidden><table id="top-table" class="list"></table></div>
     </section>
   </main>

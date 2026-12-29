@@ -2,7 +2,7 @@
 
 use crate::history::{self, Baseline, History, Snapshot};
 use crate::scanner::{self, LiveDir, Node, Progress};
-use crate::schedule::{self, Schedule, Settings};
+use crate::schedule::{self, Marked, Schedule, Settings};
 use crate::Args;
 use axum::{
     extract::{Query, State},
@@ -371,6 +371,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/history/scans", get(history_scans))
         .route("/api/title", axum::routing::put(put_title))
         .route("/api/scan-threads", axum::routing::put(put_scan_threads))
+        .route("/api/marked", get(get_marked).post(add_marked).delete(remove_marked))
         .route("/api/history/settings", axum::routing::put(put_history_settings))
         .route("/api/disk", get(disk))
         .route("/api/history/records", get(history_records).delete(delete_history_records))
@@ -456,6 +457,142 @@ async fn put_scan_threads(State(st): State<Shared>, Json(req): Json<ThreadsIn>) 
     };
     st.update_settings(|s| s.scan_threads = threads).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(config(State(st)).await)
+}
+
+// ---------- marked files and folders ----------
+
+/// The most files and folders that can be marked.
+const MAX_MARKED: usize = 10_000;
+
+#[derive(Serialize)]
+struct MarkedOut {
+    path: String,
+    dir: bool,
+    /// Now, if it is in the current results (`here`); else when it was marked.
+    size: u64,
+    files: u64,
+    /// Now, if it is in the current results.
+    alloc: Option<u64>,
+    mtime: Option<i64>,
+    added: i64,
+    /// In the current results.
+    here: bool,
+    /// Where it is in the current results (from their folder), if it is.
+    rel: Option<String>,
+}
+
+/// `path` (as the user knows it) relative to `root` (likewise), if it is inside it or is it.
+fn rel_in(root: &str, path: &str) -> Option<String> {
+    let root = root.trim_end_matches('/');
+    let path = path.trim_end_matches('/');
+    if path == root {
+        return Some(String::new());
+    }
+    let rest = path.strip_prefix(root)?.strip_prefix('/')?;
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
+/// The marked files and folders, with their sizes now where the current results have them.
+fn marked_out(st: &AppState) -> serde_json::Value {
+    let (tree, root) = {
+        let s = st.slot.read().unwrap();
+        (s.tree.clone(), s.tree_root.as_ref().map(|r| st.show(r)))
+    };
+    let marked = st.settings.lock().unwrap().marked.clone();
+    let items: Vec<MarkedOut> = marked
+        .into_iter()
+        .map(|m| {
+            let rel = root.as_deref().and_then(|r| rel_in(r, &m.path));
+            let now = tree.as_ref().zip(rel.as_deref()).and_then(|(t, r)| t.find(r)).filter(|n| n.is_dir == m.dir);
+            MarkedOut {
+                size: now.map_or(m.size, |n| n.size),
+                files: now.map_or(m.files, |n| if n.is_dir { n.files } else { 1 }),
+                alloc: now.map(|n| n.allocated),
+                mtime: now.map(|n| n.mtime),
+                here: now.is_some(),
+                rel: now.and(rel),
+                path: m.path,
+                dir: m.dir,
+                added: m.added,
+            }
+        })
+        .collect();
+    json!({ "items": items, "root": root })
+}
+
+async fn get_marked(State(st): State<Shared>) -> Json<serde_json::Value> {
+    Json(marked_out(&st))
+}
+
+#[derive(Deserialize)]
+struct MarkIn {
+    /// The full path, as the user knows it.
+    path: String,
+    dir: bool,
+    /// As the page knows them, for what the current results do not have (a scan in progress).
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    files: u64,
+}
+
+/// Mark a file or folder (again: nothing changes).
+async fn add_marked(State(st): State<Shared>, Json(req): Json<MarkIn>) -> Result<Json<serde_json::Value>, ApiError> {
+    let path = req.path.trim();
+    let path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
+    if !path.starts_with('/') || path.split('/').any(|seg| seg == ".." || seg == ".") {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Give the full path of a file or folder".into()));
+    }
+    if path == "/" {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "The whole file system cannot be marked".into()));
+    }
+    let (tree, root) = {
+        let s = st.slot.read().unwrap();
+        (s.tree.clone(), s.tree_root.as_ref().map(|r| st.show(r)))
+    };
+    let found = tree.as_ref().zip(root.as_deref().and_then(|r| rel_in(r, path))).and_then(|(t, r)| t.find(&r).map(|n| (n.size, n.files, n.is_dir)));
+    let (size, files) = match found {
+        Some((size, files, dir)) if dir == req.dir => (size, if dir { files } else { 1 }),
+        _ => (req.size, if req.dir { req.files } else { 1 }),
+    };
+    let added = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let mut full = false;
+    st.update_settings(|s| {
+        if s.marked.iter().any(|m| m.path == path) {
+            return;
+        }
+        if s.marked.len() >= MAX_MARKED {
+            full = true;
+            return;
+        }
+        s.marked.push(Marked { path: path.to_string(), dir: req.dir, size, files, added });
+    })
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if full {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("At most {MAX_MARKED} files and folders can be marked")));
+    }
+    Ok(Json(marked_out(&st)))
+}
+
+#[derive(Deserialize)]
+struct UnmarkIn {
+    #[serde(default)]
+    paths: Vec<String>,
+    /// Unmark everything.
+    #[serde(default)]
+    all: bool,
+}
+
+async fn remove_marked(State(st): State<Shared>, Json(req): Json<UnmarkIn>) -> Result<Json<serde_json::Value>, ApiError> {
+    st.update_settings(|s| {
+        if req.all {
+            s.marked.clear();
+        } else {
+            s.marked.retain(|m| !req.paths.contains(&m.path));
+        }
+    })
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(marked_out(&st)))
 }
 
 #[derive(Serialize)]
@@ -1725,6 +1862,17 @@ async fn scatter(State(st): State<Shared>, Query(q): Query<ScatterQuery>) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rel_in_root() {
+        use super::rel_in;
+        assert_eq!(rel_in("/srv", "/srv").as_deref(), Some(""));
+        assert_eq!(rel_in("/srv/", "/srv/a/b").as_deref(), Some("a/b"));
+        assert_eq!(rel_in("/", "/srv/a").as_deref(), Some("srv/a"));
+        assert_eq!(rel_in("/", "/").as_deref(), Some(""));
+        assert_eq!(rel_in("/srv", "/srvx/a"), None);
+        assert_eq!(rel_in("/srv", "/other"), None);
+    }
+
     use super::*;
 
     #[test]

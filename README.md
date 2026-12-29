@@ -39,6 +39,12 @@ A disk space analyzer for Linux in the spirit of TreeSize, written in Rust with 
   [Scan history](#scan-history)). The **Changes** tab lists the folders that grew or shrank most
   since an earlier scan, and the **History** tab charts a folder's size over time, stacked by its
   largest subfolders.
+- Marked: right-click a file or folder in any view (the folder tree, Treemap, Rings, Strata,
+  Scatter, Largest files, Changes) and choose **Add to Marked** to collect what you might delete.
+  The **Marked** tab lists them with their total size (a file inside a marked folder counts once),
+  and gives the list as CSV or as a bash script that deletes them. The script lists everything
+  first, has a `--dry-run`, will only run from a terminal, and deletes nothing until you type
+  `DELETE`. KinSizeBaz itself never deletes anything: the list is kept with the settings.
 - A single self-contained binary: the UI is compiled in.
 
 ![The treemap rising from 2D into 3D, folders as platforms with what they hold standing on them, and back](docs/screenshots/treemap-3d.gif)

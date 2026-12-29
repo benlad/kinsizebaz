@@ -69,8 +69,16 @@ function svgIcon(cls, d, stroke) {
   s.append(p);
   return s;
 }
-const folderIcon = () => svgIcon('icon folder', 'M1.5 3.5A1.5 1.5 0 0 1 3 2h3.3l1.6 1.7H13a1.5 1.5 0 0 1 1.5 1.5v7.3A1.5 1.5 0 0 1 13 14H3a1.5 1.5 0 0 1-1.5-1.5z');
-const fileIcon = () => svgIcon('icon file', 'M3.5 1h5.8L13 4.7v9.8a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5v-13a.5.5 0 0 1 .5-.5z');
+/** `icon` with a ribbon in its corner, shown when its row is marked (`.row.marked`). */
+function withMark(icon) {
+  const p = document.createElementNS(SVG, 'path');
+  p.setAttribute('class', 'mark-badge');
+  p.setAttribute('d', 'M10.6 0.6h4.8v7.6l-2.4-1.9-2.4 1.9z');
+  icon.append(p);
+  return icon;
+}
+const folderIcon = () => withMark(svgIcon('icon folder', 'M1.5 3.5A1.5 1.5 0 0 1 3 2h3.3l1.6 1.7H13a1.5 1.5 0 0 1 1.5 1.5v7.3A1.5 1.5 0 0 1 13 14H3a1.5 1.5 0 0 1-1.5-1.5z'));
+const fileIcon = () => withMark(svgIcon('icon file', 'M3.5 1h5.8L13 4.7v9.8a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5v-13a.5.5 0 0 1 .5-.5z'));
 const chevronIcon = () => svgIcon('', 'M6 4l4 4-4 4', true);
 
 function pctCell(part, whole) {
@@ -334,6 +342,7 @@ const LIVE_NOTES = {
 
 /** The banner over the tabs: whether they show the scan in progress or the previous results. */
 function renderViewNote() {
+  if (activeTab === 'marked') { viewNote.hidden = true; return; } // the same whatever is scanned
   const s = lastStatus;
   let kind = null;
   const text = [];
@@ -574,6 +583,7 @@ function liveRow(node, rel, depth, parentSize, out) {
   const row = el('div', 'row live');
   row.setAttribute('role', 'treeitem');
   row.dataset.rel = rel;
+  markRow(row, rel);
   if (rel === liveFocus) row.classList.add('selected');
   const name = el('div', 'name');
   name.style.paddingLeft = `${depth * 16}px`;
@@ -812,6 +822,8 @@ function makeItem(node, rel, depth, parentSize) {
   items.set(rel, it);
   if (node.dir && drives.has(rel)) markDrive(it, drives.get(rel));
   if (node.dir) row.dataset.rel = rel;
+  else row.dataset.file = rel;
+  markRow(row, rel);
 
   if (node.dir) {
     row.addEventListener('click', () => select(rel));
@@ -967,8 +979,8 @@ let drives = new Map();
 let liveDrives = new Map();
 let liveDrivesAt = 0;
 
-const driveIcon = () => svgIcon('icon drive',
-  'M2.5 9.5h11M2.5 9.5l1.6-5.1A1.5 1.5 0 0 1 5.5 3.3h5a1.5 1.5 0 0 1 1.4 1.1l1.6 5.1v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM10.8 11.5h.4', true);
+const driveIcon = () => withMark(svgIcon('icon drive',
+  'M2.5 9.5h11M2.5 9.5l1.6-5.1A1.5 1.5 0 0 1 5.5 3.3h5a1.5 1.5 0 0 1 1.4 1.1l1.6 5.1v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM10.8 11.5h.4', true));
 
 /** The % cell for a drive from /api/disk; `live`: counted so far by a running scan. */
 function diskCell(d, live = false) {
@@ -1157,13 +1169,14 @@ for (const btn of document.querySelectorAll('.tabs button')) {
     activeTab = btn.dataset.tab;
     saveView({ tab: activeTab });
     for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b === btn));
-    for (const t of ['treemap', 'rings', 'strata', 'scatter', 'changes', 'history', 'ext', 'top']) $(`#tab-${t}`).hidden = t !== activeTab;
+    for (const t of ['treemap', 'rings', 'strata', 'scatter', 'changes', 'history', 'ext', 'top', 'marked']) $(`#tab-${t}`).hidden = t !== activeTab;
     refreshDetail();
   });
 }
 
 /** Draw the selected tab again. */
 function refreshDetail() {
+  if (activeTab === 'marked') { renderViewNote(); return loadMarked(); } // the same whatever the folder
   if (liveData) {
     prevShown = null;
     liveDetailKey = null;
@@ -1181,6 +1194,7 @@ function refreshDetail() {
 // ---------- sortable tables ----------
 /** Sort keys of the File types and Largest files tables; `asc`: keys that start A to Z. */
 const TABLE_SORTS = {
+  marked: { view: 'markedSort', keys: { path: (m) => m.path, size: (m) => m.size, files: (m) => m.files, added: (m) => m.added }, asc: ['path'] },
   ext: { view: 'extSort', keys: { ext: (x) => x.ext || '', size: (x) => x.size, files: (x) => x.files }, asc: ['ext'] },
   top: {
     view: 'topSort',
@@ -1278,12 +1292,19 @@ function fillTopTable(list, rel) {
     tr.append(name, el('td', 'num', fmtSize(f.size)), el('td', 'num muted c-alloc', fmtSize(f.alloc)), el('td', 'muted', fmtDate(f.mtime)));
     tr.title = 'Show the containing folder';
     tr.addEventListener('click', () => select(parentOf(join(rel, f.path))));
+    tr.addEventListener('contextmenu', (e) => {
+      if (!rootName) return;
+      e.preventDefault();
+      const frel = join(rel, f.path);
+      openMenu(e.clientX, e.clientY, absPath(parentOf(frel)), itemAt(frel, { dir: false, size: f.size }));
+    });
     tbody.append(tr);
   }
   table.append(tbody);
 }
 
 async function renderDetail() {
+  if (activeTab === 'marked') return; // not about the folder
   const token = ++detailToken;
   // During a live scan this draws the previous results, at their own folder.
   const rel = liveData ? prevFocus : selected;
@@ -1820,7 +1841,7 @@ rgCanvas.addEventListener('contextmenu', (e) => {
   if (!h || !rootName) return;
   e.preventDefault();
   rgTip.hidden = true;
-  openMenu(e.clientX, e.clientY, absPath(h.other || h.center || h.node.dir ? h.rel : parentOf(h.rel)));
+  openMenu(e.clientX, e.clientY, absPath(h.other || h.center || h.node.dir ? h.rel : parentOf(h.rel)), h.other ? null : itemAt(h.rel, h.node));
 });
 
 new ResizeObserver(() => requestAnimationFrame(() => { if (!rg3d) drawRings(); })).observe(rgCanvas.parentElement);
@@ -1958,7 +1979,7 @@ async function ring3Pick(b) {
 function ring3Menu(b, e) {
   if (!rootName) return;
   rgTip.hidden = true;
-  openMenu(e.clientX, e.clientY, absPath(b.other || b.center || b.node.dir ? b.rel : parentOf(b.rel)));
+  openMenu(e.clientX, e.clientY, absPath(b.other || b.center || b.node.dir ? b.rel : parentOf(b.rel)), b.other ? null : itemAt(b.rel, b.node));
 }
 
 /** Switch the rings to 3D (`on`) or 2D, morphing from one to the other. */
@@ -2152,7 +2173,7 @@ async function cityPick(b) {
 function cityMenu(b, e) {
   if (!rootName) return;
   ctTip.hidden = true;
-  openMenu(e.clientX, e.clientY, absPath(b.other || b.base || b.node.dir ? b.rel : parentOf(b.rel)));
+  openMenu(e.clientX, e.clientY, absPath(b.other || b.base || b.node.dir ? b.rel : parentOf(b.rel)), b.other ? null : itemAt(b.rel, b.node));
 }
 
 ctHeight.addEventListener('change', () => {
@@ -2403,7 +2424,7 @@ scCanvas.addEventListener('contextmenu', (e) => {
   if (!d || !rootName) return;
   e.preventDefault();
   scTip.hidden = true;
-  openMenu(e.clientX, e.clientY, absPath(d.it.dir ? join(scData.rel, d.it.name) : scData.rel));
+  openMenu(e.clientX, e.clientY, absPath(d.it.dir ? join(scData.rel, d.it.name) : scData.rel), d.it.other ? null : itemAt(join(scData.rel, d.it.name), d.it));
 });
 scY.addEventListener('change', () => { saveView({ scY: scY.value }); scHover = null; drawScatter(); });
 new ResizeObserver(() => requestAnimationFrame(drawScatter)).observe(scCanvas.parentElement);
@@ -2548,7 +2569,7 @@ async function renderChanges(rel, info, isCurrent, of = null) {
       b.append(s);
       return b;
     };
-    const rowFor = (label, d, now, tag, target, note) => {
+    const rowFor = (label, d, now, tag, target, note, markable = false) => {
       const tr = el('tr', target != null ? 'click' : null);
       const name = el('td', 'path');
       name.append(label);
@@ -2559,6 +2580,14 @@ async function renderChanges(rel, info, isCurrent, of = null) {
       if (tag) tdTag.append(el('span', `tag ${tag}`, tag));
       tr.append(name, tdBar, el('td', `num ${deltaClass(d)}`, fmtDelta(d)), el('td', 'num muted', now == null ? '' : fmtSize(now)), tdTag);
       if (target != null) tr.addEventListener('click', () => select(target));
+      if (target != null) {
+        tr.addEventListener('contextmenu', (e) => {
+          if (!root) return;
+          e.preventDefault();
+          const path = target ? childPath(root, target) : root;
+          openMenu(e.clientX, e.clientY, path, markable ? { path, dir: true, size: now || 0, files: 0 } : null);
+        });
+      }
       tbody.append(tr);
     };
     for (const r of c.rows) {
@@ -2568,7 +2597,7 @@ async function renderChanges(rel, info, isCurrent, of = null) {
         : r.kind === 'new' && data.cut ? `Not in the earlier scan: new, or grown from under ${fmtSize(data.cut)}`
           : r.kind === 'gone' && data.now_cut ? `Not in the later scan: removed, or shrunk to under ${fmtSize(data.now_cut)}` : '';
       const tag = r.kind === 'new' || r.kind === 'gone' ? r.kind : null;
-      rowFor(label, r.delta, r.now, tag, r.kind === 'gone' ? null : join(rel, r.path), note);
+      rowFor(label, r.delta, r.now, tag, r.kind === 'gone' ? null : join(rel, r.path), note, !r.rest);
     }
     if (Math.abs(c.other) >= 1024) {
       rowFor(el('span', 'muted', `Smaller changes (under ${fmtSize(c.min_change)} each)`), c.other, null, null, null);
@@ -3131,7 +3160,7 @@ function strataLayout(W) {
       cols = [{ name: h.name, rel: hrel, size: h.size, layers: h.layers, file: true }];
     } else {
       cols = centerOut(h.parts.filter((p) => p.size > 0)).map((p) => ({ name: `${h.name}/${p.name}`, rel: join(hrel, p.name), size: p.size, layers: p.layers }));
-      if (h.rest.size > 0) cols.push({ name: `${h.name} (other)`, rel: hrel, size: h.rest.size, layers: h.rest.layers });
+      if (h.rest.size > 0) cols.push({ name: `${h.name} (other)`, rel: hrel, size: h.rest.size, layers: h.rest.layers, rest: true });
     }
     return { name: h.name, rel: hrel, size: h.size, cols };
   });
@@ -3319,6 +3348,12 @@ function drawStrata() {
   if (stMouse) drawCore(ctx, base);
 }
 
+/** A Strata column's file or folder, for the menu's Mark; none for the groups and a hill's other contents. */
+function strataItem(c) {
+  if (c.group || c.rest) return null;
+  return itemAt(c.rel, { dir: !c.file, size: c.size, files: sum(c.layers.files) });
+}
+
 function colAt(x) {
   return stCols.find((c) => x >= c.x0 && x < c.x1) || null;
 }
@@ -3393,10 +3428,10 @@ stCanvas.addEventListener('click', (e) => {
 stCanvas.addEventListener('contextmenu', (e) => {
   const r = stCanvas.getBoundingClientRect();
   const c = colAt(e.clientX - r.left);
-  if (!c || c.file || !rootName) return;
+  if (!c || !rootName) return;
   e.preventDefault();
   core.hidden = true;
-  openMenu(e.clientX, e.clientY, absPath(c.rel));
+  openMenu(e.clientX, e.clientY, absPath(c.file ? parentOf(c.rel) : c.rel), strataItem(c));
 });
 // The two sliders can't cross: something always stays visible.
 function onHideChange(which) {
@@ -3593,9 +3628,9 @@ async function strata3Pick(b) {
 }
 
 function strata3Menu(b, e) {
-  if (b.base || b.col.file || !rootName) return;
+  if (b.base || !rootName) return;
   core.hidden = true;
-  openMenu(e.clientX, e.clientY, absPath(b.col.rel));
+  openMenu(e.clientX, e.clientY, absPath(b.col.file ? parentOf(b.col.rel) : b.col.rel), strataItem(b.col));
 }
 
 /** Show the 2D or the 3D strata, as chosen. */
@@ -4174,6 +4209,261 @@ $('#sched-now').addEventListener('click', async () => {
   }
 });
 
+// ---------- marked ----------
+// Files and folders marked from any view's menu, kept by the server, collected on the Marked tab:
+// there they can be had as CSV, or as a bash script that deletes them after a loud warning.
+let marked = []; // /api/marked items
+let markedRoot = null; // the folder of the current results, which `rel` is from
+const markedPaths = new Set();
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+/** A view's file or folder `rel` (in the folder shown) with what it knows of it, for the menu's Mark. */
+const itemAt = (rel, node) => ({
+  path: absPath(rel), dir: !!node.dir, size: node.size || 0, files: node.dir ? node.files || 0 : 1,
+});
+
+/** Show whether the tree row for `rel` is marked. */
+function markRow(row, rel) {
+  const on = !!rootName && markedPaths.has(absPath(rel));
+  row.classList.toggle('marked', on);
+  row.title = on ? 'Marked: on the Marked tab' : '';
+}
+
+function setMarked(data) {
+  marked = data.items;
+  markedRoot = data.root;
+  markedPaths.clear();
+  for (const m of marked) markedPaths.add(m.path);
+  $('#marked-count').textContent = marked.length ? fmtNum(marked.length) : '';
+  for (const row of treeEl.querySelectorAll('.row')) {
+    const rel = row.dataset.rel ?? row.dataset.file;
+    if (rel !== undefined) markRow(row, rel);
+  }
+  if (activeTab === 'marked') renderMarked();
+}
+
+async function loadMarked() {
+  try { setMarked(await api('/api/marked')); } catch (e) { console.error(e); }
+}
+async function markItem(item) {
+  try {
+    setMarked(await api('/api/marked', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(item) }));
+  } catch (e) { alert(`Could not mark ${item.path}: ${e.message}`); }
+}
+async function unmark(paths, all = false) {
+  try {
+    setMarked(await api('/api/marked', { method: 'DELETE', headers: JSON_HEADERS, body: JSON.stringify({ paths, all }) }));
+  } catch (e) { alert(`Could not unmark: ${e.message}`); }
+}
+
+/** The marked folder each item is inside of, if any: deleting that deletes it too. */
+function markedInside() {
+  const dirs = marked.filter((m) => m.dir).map((m) => m.path);
+  const inside = new Map();
+  for (const m of marked) {
+    const outer = dirs.find((d) => d !== m.path && m.path.startsWith(d === '/' ? '/' : `${d}/`));
+    if (outer) inside.set(m.path, outer);
+  }
+  return inside;
+}
+
+function renderMarked() {
+  const body = $('#marked-body');
+  const inside = markedInside();
+  const top = marked.filter((m) => !inside.has(m.path));
+  const total = sum(top.map((m) => m.size));
+  const away = marked.filter((m) => !m.here).length;
+  const sumEl = $('#marked-sum');
+  sumEl.textContent = '';
+  for (const id of ['#marked-csv-copy', '#marked-csv-dl', '#marked-sh-copy', '#marked-sh-dl', '#marked-clear']) $(id).disabled = !marked.length;
+  if (!marked.length) {
+    sumEl.append(el('span', 'muted', 'Nothing marked'));
+    const note = el('div', 'marked-note');
+    note.append(
+      el('p', null, 'Right-click a file or folder in any view (the folder tree, Treemap, Rings, Strata, Scatter, Largest files or Changes) and choose Add to Marked, to collect what you might delete.'),
+      el('p', null, 'The list is kept on the server. Copy or download it as CSV, or as a bash script that deletes everything on it: the script lists what it will delete and asks you to type DELETE first.'),
+    );
+    body.replaceChildren(note);
+    return;
+  }
+  sumEl.append(el('b', null, fmtSize(total)), ` in ${fmtNum(top.length)} ${top.length === 1 ? 'item' : 'items'}`);
+  if (inside.size) sumEl.append(el('span', 'muted', ` · ${fmtNum(inside.size)} inside marked folders (counted once)`));
+  if (away) sumEl.append(el('span', 'muted', ` · ${fmtNum(away)} not in the current results: sizes as when marked`));
+  tableRefill.marked = renderMarked;
+  const table = el('table', 'list marked');
+  table.id = 'marked-table';
+  headRow(table, [['Path', 'path', 'path'], ['Size', 'num', 'size'], ['Files', 'num', 'files'], ['Marked', null, 'added'], ['']], 'marked');
+  const tbody = el('tbody');
+  for (const m of sortRows('marked', marked)) {
+    const tr = el('tr', m.here && !liveData ? 'click' : null);
+    if (inside.has(m.path)) tr.classList.add('inside');
+    const name = el('td', 'path');
+    const cut = m.path.lastIndexOf('/');
+    const line = el('div');
+    line.append(m.dir ? folderIcon() : fileIcon(), ` ${m.path.slice(cut + 1)}`);
+    if (inside.has(m.path)) {
+      const t = el('span', 'tag', 'inside a marked folder');
+      t.title = `Deleting ${inside.get(m.path)} deletes this too`;
+      line.append(t);
+    }
+    if (!m.here) {
+      const t = el('span', 'tag', 'not in these results');
+      t.title = markedRoot ? `Not found in the scan of ${markedRoot}: the size is from when it was marked` : 'No scan results: the size is from when it was marked';
+      line.append(t);
+    }
+    name.append(line, el('div', 'muted', cut > 0 ? m.path.slice(0, cut) : '/'));
+    name.title = m.path;
+    const x = el('button', 'unmark', '✕');
+    x.type = 'button';
+    x.title = 'Unmark';
+    x.setAttribute('aria-label', `Unmark ${m.path}`);
+    x.addEventListener('click', (e) => { e.stopPropagation(); unmark([m.path]); });
+    const tdX = el('td');
+    tdX.append(x);
+    tr.append(name, el('td', 'num', fmtSize(m.size)), el('td', 'num muted', fmtNum(m.files)), el('td', 'muted', fmtDate(m.added)), tdX);
+    if (m.here && !liveData) {
+      tr.title = m.dir ? 'Show this folder' : 'Show the folder it is in';
+      tr.addEventListener('click', () => select(m.dir ? m.rel : parentOf(m.rel)));
+    }
+    tr.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openMenu(e.clientX, e.clientY, m.dir ? m.path : m.path.slice(0, Math.max(1, cut)), m);
+    });
+    tbody.append(tr);
+  }
+  table.append(tbody);
+  body.replaceChildren(table);
+}
+
+/** The marked list as CSV: every item, with whether a marked folder holds it. */
+function markedCsv() {
+  const inside = markedInside();
+  const q = (v) => (/[",\r\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const rows = [['path', 'type', 'bytes', 'size', 'files', 'marked', 'inside_marked_folder', 'in_current_results']];
+  for (const m of sortRows('marked', marked)) {
+    rows.push([m.path, m.dir ? 'folder' : 'file', m.size, fmtSize(m.size), m.files, new Date(m.added * 1000).toISOString(),
+      inside.has(m.path) ? 'yes' : 'no', m.here ? 'yes' : 'no']);
+  }
+  return rows.map((r) => r.map(q).join(',')).join('\n') + '\n';
+}
+
+/** A bash script that deletes the marked files and folders, after a warning and typing DELETE. */
+function markedScript() {
+  const inside = markedInside();
+  const list = marked.filter((m) => !inside.has(m.path)).sort((a, b) => a.path.localeCompare(b.path));
+  const total = sum(list.map((m) => m.size));
+  const sq = (t) => `'${t.replace(/'/g, `'\\''`)}'`;
+  const when = new Date().toLocaleString();
+  const what = `${list.length} ${list.length === 1 ? 'item' : 'items'}, ${fmtSize(total)}`;
+  return `#!/usr/bin/env bash
+# Deletes the files and folders marked in KinSizeBaz: ${what}.
+# Made ${when}${markedRoot ? ` (results of ${markedRoot.replace(/\n/g, ' ')})` : ''}.
+#
+#   bash ${'kinsizebaz-delete.sh'} --dry-run   lists what it would delete, and deletes nothing
+#   bash ${'kinsizebaz-delete.sh'}             lists it, then asks you to type DELETE
+#
+# Run it on the machine the files are on (with the paths as below), as a user allowed to delete
+# them. Nothing goes to a wastebasket: what it deletes is gone. Folders go with everything in them.
+# Something that is no longer what was marked (a folder that is now a file, a link) is left alone.
+set -u
+
+kinds=(
+${list.map((m) => `  ${m.dir ? 'folder' : 'file'}`).join('\n')}
+)
+sizes=(
+${list.map((m) => `  ${sq(fmtSize(m.size))}`).join('\n')}
+)
+paths=(
+${list.map((m) => `  ${sq(m.path)}`).join('\n')}
+)
+
+if [ -t 1 ]; then red=$'\\e[1;37;41m'; bold=$'\\e[1m'; off=$'\\e[0m'; else red=; bold=; off=; fi
+
+echo "$red                                                                    $off"
+echo "$red   WARNING: THIS SCRIPT PERMANENTLY DELETES FILES AND FOLDERS.      $off"
+echo "$red   There is no undo and no wastebasket. Read the list below first.  $off"
+echo "$red                                                                    $off"
+echo
+for i in "\${!paths[@]}"; do
+  printf '  %-6s %10s  %s\\n' "\${kinds[$i]}" "\${sizes[$i]}" "\${paths[$i]}"
+done
+echo
+echo "\${bold}${what.replace(/"/g, '')} in total.\${off}"
+if [ "$(id -u)" = 0 ]; then echo "\${bold}You are root: nothing will stop it deleting any of these.\${off}"; fi
+
+if [ "\${1:-}" = --dry-run ]; then
+  echo "Dry run: nothing deleted."
+  exit 0
+fi
+if [ ! -t 0 ]; then
+  echo "Not run from a terminal, so there is no one to confirm: nothing deleted." >&2
+  exit 1
+fi
+echo
+read -r -p "To delete all of the above for good, type DELETE (anything else stops): " answer
+if [ "$answer" != DELETE ]; then
+  echo "Not confirmed: nothing deleted."
+  exit 1
+fi
+
+# Stay on one file system inside folders, where rm can (GNU): a drive mounted inside one is left alone.
+one_fs=
+if rm --help 2>&1 | grep -q -- --one-file-system; then one_fs=--one-file-system; fi
+
+deleted=0 gone=0 skipped=0 failed=0
+for i in "\${!paths[@]}"; do
+  p=\${paths[$i]}
+  case "$p" in /?*) ;; *) echo "skipped (not a full path): $p"; skipped=$((skipped + 1)); continue ;; esac
+  if [ ! -e "$p" ] && [ ! -L "$p" ]; then
+    echo "already gone: $p"; gone=$((gone + 1)); continue
+  fi
+  if [ "\${kinds[$i]}" = folder ]; then
+    if [ -L "$p" ] || [ ! -d "$p" ]; then echo "skipped (no longer a folder): $p"; skipped=$((skipped + 1)); continue; fi
+    rm -rf $one_fs -- "$p"
+  else
+    if [ -d "$p" ] && [ ! -L "$p" ]; then echo "skipped (now a folder): $p"; skipped=$((skipped + 1)); continue; fi
+    rm -f -- "$p"
+  fi
+  if [ -e "$p" ] || [ -L "$p" ]; then
+    echo "FAILED: $p"; failed=$((failed + 1))
+  else
+    echo "deleted: $p"; deleted=$((deleted + 1))
+  fi
+done
+echo
+echo "Deleted $deleted, already gone $gone, skipped $skipped, failed $failed."
+[ "$failed" = 0 ]
+`;
+}
+
+/** Save `text` as the file `name`. */
+function download(name, text, type) {
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/** Copy `text`, saying on `btn` whether it worked. */
+async function copyFrom(btn, text) {
+  const ok = await copyText(text);
+  const label = btn.querySelector('span');
+  const was = label.textContent;
+  label.textContent = ok ? 'Copied' : 'Could not copy';
+  setTimeout(() => { label.textContent = was; }, 1400);
+}
+
+$('#marked-csv-copy').addEventListener('click', (e) => copyFrom(e.currentTarget, markedCsv()));
+$('#marked-csv-dl').addEventListener('click', () => download('kinsizebaz-marked.csv', markedCsv(), 'text/csv'));
+$('#marked-sh-copy').addEventListener('click', (e) => copyFrom(e.currentTarget, markedScript()));
+$('#marked-sh-dl').addEventListener('click', () => download('kinsizebaz-delete.sh', markedScript(), 'text/x-shellscript'));
+$('#marked-clear').addEventListener('click', () => {
+  if (confirm(`Unmark all ${marked.length} files and folders? This only empties the list: nothing is deleted.`)) unmark([], true);
+});
+
 // ---------- folder context menu ----------
 const ctx = $('#ctx');
 const absPath = (rel) => (rel ? childPath(rootName, rel) : rootName);
@@ -4205,23 +4495,34 @@ async function copyText(text) {
 const COPY_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H3A1.5 1.5 0 0 0 1.5 3v6A1.5 1.5 0 0 0 3 10.5h.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
 const CHECK_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-function openMenu(x, y, path) {
+/**
+ * The menu for the folder `path`; `item` ({path, dir, size, files}), if given, is the file or
+ * folder clicked, which can be marked (for a file, `path` is the folder it is in).
+ */
+function openMenu(x, y, path, item = null) {
+  const file = item && !item.dir;
   const entries = [
-    ['Scan this folder', () => { pathInput.value = path; startScan(path); }],
-    ['Set as scan folder', () => { pathInput.value = path; pathInput.focus(); }],
-    ['Rescan this folder on a schedule…', () => openSettings({ path })],
+    [file ? 'Scan the folder it is in' : 'Scan this folder', () => { pathInput.value = path; startScan(path); }],
+    [file ? 'Set its folder as scan folder' : 'Set as scan folder', () => { pathInput.value = path; pathInput.focus(); }],
+    [file ? 'Rescan its folder on a schedule…' : 'Rescan this folder on a schedule…', () => openSettings({ path })],
   ];
+  if (item && item.path !== '/') {
+    entries.push(null, markedPaths.has(item.path)
+      ? ['Remove from Marked', () => unmark([item.path])]
+      : ['Add to Marked', () => markItem({ path: item.path, dir: item.dir, size: item.size, files: item.files })]);
+  }
+  const shown = item ? item.path : path;
   ctx.textContent = '';
   const head = el('div', 'ctx-head');
-  const name = el('span', 'ctx-path', path);
-  name.title = path;
+  const name = el('span', 'ctx-path', shown);
+  name.title = shown;
   const copy = el('button', 'ctx-copy');
   copy.type = 'button';
   copy.title = 'Copy path';
   copy.setAttribute('aria-label', 'Copy path');
   copy.innerHTML = COPY_ICON;
   copy.addEventListener('click', async () => {
-    const ok = await copyText(path);
+    const ok = await copyText(shown);
     copy.innerHTML = ok ? CHECK_ICON : COPY_ICON;
     copy.title = ok ? 'Copied' : 'Could not copy: select the path and copy it';
     copy.classList.toggle('done', ok);
@@ -4229,7 +4530,9 @@ function openMenu(x, y, path) {
   });
   head.append(name, copy);
   ctx.append(head);
-  for (const [label, action] of entries) {
+  for (const entry of entries) {
+    if (!entry) { ctx.append(el('hr')); continue; }
+    const [label, action] = entry;
     const b = el('button', null, label);
     b.type = 'button';
     b.setAttribute('role', 'menuitem');
@@ -4245,16 +4548,19 @@ function openMenu(x, y, path) {
 
 treeEl.addEventListener('contextmenu', (e) => {
   const row = e.target.closest('.row');
-  if (!row || row.dataset.rel === undefined || !rootName) return; // files: keep the browser menu
+  const rel = row && (row.dataset.rel ?? row.dataset.file);
+  if (rel === undefined || rel === null || !rootName) return;
   e.preventDefault();
-  openMenu(e.clientX, e.clientY, absPath(row.dataset.rel));
+  const node = row.classList.contains('live') ? { ...(liveFind(rel) || {}), dir: true } : items.get(rel)?.node;
+  const dir = row.dataset.rel !== undefined;
+  openMenu(e.clientX, e.clientY, absPath(dir ? rel : parentOf(rel)), node ? itemAt(rel, { ...node, dir }) : null);
 });
 canvas.addEventListener('contextmenu', (e) => {
   const h = hitAt(e);
   if (!h || !rootName) return;
   e.preventDefault();
   tip.hidden = true;
-  openMenu(e.clientX, e.clientY, absPath(h.other || h.node.dir ? h.rel : parentOf(h.rel)));
+  openMenu(e.clientX, e.clientY, absPath(h.other || h.node.dir ? h.rel : parentOf(h.rel)), h.other ? null : itemAt(h.rel, h.node));
 });
 document.addEventListener('pointerdown', (e) => { if (!ctx.hidden && !ctx.contains(e.target)) closeMenu(); });
 window.addEventListener('blur', closeMenu);
@@ -4281,6 +4587,7 @@ ctx.addEventListener('keydown', (e) => {
       dl.append(o);
     }
     pathInput.value = config.last_scanned || config.roots[0] || '';
+    loadMarked();
     let tab = loadView().tab;
     if (tab === 'city') { tab = 'treemap'; tm3d = true; saveView({ tab, tm3d }); } // the City tab became the 3D treemap
     const tabBtn = tab && document.querySelector(`.tabs button[data-tab="${tab}"]`);

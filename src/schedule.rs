@@ -105,6 +105,22 @@ pub struct Settings {
     /// Scan threads, as `scanner::Threads` writes them (16, 4x); none means the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan_threads: Option<String>,
+    /// Files and folders marked in the UI, collected for a cleanup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marked: Vec<Marked>,
+}
+
+/// A file or folder marked in the UI, with its size when it was marked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marked {
+    /// The full path, as the user knows it (on the host).
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+    /// Files inside (a folder), or 1.
+    pub files: u64,
+    /// When it was marked (unix seconds).
+    pub added: i64,
 }
 
 fn yes() -> bool {
@@ -113,7 +129,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rescan: None, rescan_path: None, scan_at_startup: true, last_scanned: None, history_folders: None, title: None, scan_threads: None }
+        Settings { rescan: None, rescan_path: None, scan_at_startup: true, last_scanned: None, history_folders: None, title: None, scan_threads: None, marked: Vec::new() }
     }
 }
 
@@ -325,6 +341,7 @@ mod tests {
             history_folders: Some(2500),
             title: Some("MyServer01".into()),
             scan_threads: Some("4x".into()),
+            marked: vec![Marked { path: "/srv/old.iso".into(), dir: false, size: 4_000_000_000, files: 1, added: 1_767_000_000 }],
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
